@@ -1,7 +1,13 @@
 // Persist recent workspaces and lightweight window state in the application's user data folder.
 use crate::files;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::Write, path::Path, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -82,8 +88,21 @@ impl Default for Data {
 #[derive(Default)]
 pub struct Settings(Mutex<Option<Data>>);
 
-/// Reads an installed settings document up to one MiB. Preserves invalid input on disk and
-/// returns a default document for M1. Future schemas are left untouched.
+/// Returns the application's data directory. Test launches can use a precreated absolute
+/// profile passed only to the native process. No data is created or changed here.
+pub(crate) fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let Some(override_path) = std::env::var_os("CODE_WORKSPACE_PROFILE") else {
+        return app.path().app_data_dir().map_err(|error| error.to_string());
+    };
+    let folder = PathBuf::from(override_path);
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("settings_profile_invalid".into());
+    }
+    fs::canonicalize(&folder).map_err(|error| error.to_string())
+}
+
+/// Reads up to one MiB of settings. Version 1 layouts deserialize missing additions with defaults.
+/// Invalid documents are backed up; future schemas remain untouched.
 fn read(path: &Path) -> Result<Data, String> {
     let bytes = match fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Data::default()),
@@ -114,7 +133,7 @@ fn read(path: &Path) -> Result<Data, String> {
 /// Runs a serialized settings operation. Writes through a same-directory temporary file only
 /// when the operation requests persistence. Returns the supplied value.
 fn access<T>(app: &AppHandle, action: impl FnOnce(&mut Data) -> (T, bool)) -> Result<T, String> {
-    let folder = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let folder = data_dir(app)?;
     let path = folder.join("workspace-v1.json");
     let settings = app.state::<Settings>();
     let mut cache = settings.0.lock().expect("settings mutex");

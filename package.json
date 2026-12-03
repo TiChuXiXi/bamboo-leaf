@@ -1,6 +1,6 @@
 {
   "name": "code-workspace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Windows desktop workspace for reading code and reviewing Git repositories.",
   "type": "module",

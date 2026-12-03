@@ -303,12 +303,13 @@ fn root_is_current(root: &Path) -> bool {
     fs::canonicalize(root).is_ok_and(|actual| actual == root)
 }
 
-/// Returns the snapshot of the caller's project or null for an idle launcher. Performs bounded
-/// directory and tool I/O off the UI thread, with at most one snapshot in flight per window.
+/// Returns the caller's project or null for the launcher. Metadata requests avoid filesystem and
+/// Git scans. Full snapshots perform bounded I/O off the UI thread and serialize per window.
 #[tauri::command]
 pub async fn workspace_snapshot(
     window: WebviewWindow,
     app: AppHandle,
+    metadata_only: Option<bool>,
 ) -> Result<Option<Snapshot>, String> {
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -325,6 +326,15 @@ pub async fn workspace_snapshot(
             }
             return Ok(None);
         };
+        if metadata_only == Some(true) {
+            return Ok(Some(Snapshot {
+                root: display_path(&root),
+                files: Vec::new(),
+                listing_limited: false,
+                git: local_tools::GitStatus::Pending,
+                ripgrep: None,
+            }));
+        }
         let _permit = sessions.scans.try_acquire().map_err(|_| "local_io_busy")?;
         let mut active = sessions.scans_in_flight.lock().expect("snapshot mutex");
         if active.contains_key(&label) {
@@ -949,10 +959,7 @@ pub async fn git_track(
 #[tauri::command]
 pub async fn appearance_state(app: AppHandle) -> Result<appearance::View, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         let store = app.state::<appearance::AppearanceStore>();
         let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
         appearance::read(&folder)
@@ -969,10 +976,7 @@ pub async fn appearance_update(
     book: appearance::Book,
 ) -> Result<appearance::View, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         let store = app.state::<appearance::AppearanceStore>();
         let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
         let result = appearance::save(&folder, &revision, book)?;
@@ -1010,10 +1014,7 @@ pub async fn appearance_pick_image(
             };
             picked.into_path().map_err(|_| "theme_invalid_asset")?
         };
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         let data = if project_path.is_some() {
             preview::read_scoped(&path, preview::IMAGE_LIMIT)?
         } else {
@@ -1034,10 +1035,7 @@ pub async fn appearance_image(
     key: String,
 ) -> Result<preview::ImagePreview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         preview::asset_preview(&folder, &key)
     })
     .await
@@ -1071,10 +1069,7 @@ pub async fn appearance_import(
             };
             chosen.into_path().map_err(|_| "theme_zip_invalid")?
         };
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         let store = app.state::<appearance::AppearanceStore>();
         let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
         appearance::import(&folder, &path).map(Some)
@@ -1109,10 +1104,7 @@ pub async fn appearance_export(
         if path.extension().is_none() {
             path.set_extension(ext);
         }
-        let folder = app
-            .path()
-            .app_data_dir()
-            .map_err(|_| "theme_storage_failed")?;
+        let folder = settings::data_dir(&app).map_err(|_| "theme_storage_failed")?;
         appearance::export(&folder, &path, &theme)?;
         Ok(true)
     })
@@ -1165,10 +1157,7 @@ pub async fn git_review(
 ) -> Result<review::Response, String> {
     let owner = app.clone();
     git_task(window, app, repo, move |repository| {
-        let folder = owner
-            .path()
-            .app_data_dir()
-            .map_err(|_| "review_storage_failed")?;
+        let folder = settings::data_dir(&owner).map_err(|_| "review_storage_failed")?;
         review::run(
             repository,
             &folder,

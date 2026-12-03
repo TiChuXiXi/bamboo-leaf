@@ -1,9 +1,9 @@
 // Store bounded crash-recovery buffers separately from normal layout and diagnostic data.
-use crate::files;
+use crate::{files, settings};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 const MAX_DRAFT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -17,17 +17,14 @@ pub struct Draft {
     pub eol: String,
 }
 
-/// Returns the application-owned recovery filename for canonical root. Performs no I/O.
+/// Returns the application-owned recovery filename for the canonical root. Does not write data.
 fn location(app: &AppHandle, root: &str) -> Result<PathBuf, String> {
     use std::fmt::Write as _;
     let mut key = String::with_capacity(64);
     for byte in Sha256::digest(root.as_bytes()) {
         write!(&mut key, "{byte:02x}").expect("writing into a String is infallible");
     }
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
+    Ok(settings::data_dir(app)?
         .join("recovery-v1")
         .join(key + ".json"))
 }

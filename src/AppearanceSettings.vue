@@ -307,7 +307,8 @@ onBeforeUnmount(() => { diagnosticRequest++ })
         <NButton size="small" @click="refreshDiagnostics">刷新诊断</NButton>
         <div v-if="report" class="diagnostic-lines">
           <span>工作台 {{ report.version }} · WebView2 {{ browserVersion }}</span>
-          <span>{{ report.git ?? 'Git 不可用' }} · {{ report.ripgrep ?? 'ripgrep 不可用' }}</span>
+          <span>{{ report.git ?? 'Git 不可用。安装 Git for Windows、加入 PATH 后重开工作台。' }}</span>
+          <span>{{ report.ripgrep ?? '全文搜索不可用。请检查安装目录的 ripgrep 或重新安装工作台。' }}</span>
           <span>应用核心私有内存 {{ report.nativePrivateBytes == null ? '不可用' : (report.nativePrivateBytes / 1048576).toFixed(1) + ' MiB' }}
             · 工作集 {{ report.nativeWorkingSetBytes == null ? '不可用' : (report.nativeWorkingSetBytes / 1048576).toFixed(1) + ' MiB' }}</span>
           <span>{{ report.projects }} 个项目窗口 · 文件监听 {{ report.fileWatch ? '开启' : '未注册' }} · Git 监听 {{ report.gitWatch ? '开启' : '未注册' }}</span>

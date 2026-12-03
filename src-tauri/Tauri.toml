@@ -1,7 +1,7 @@
 # Bind the local Vue renderer, restricted commands and Windows installer settings.
 productName = "代码工作台"
 mainBinaryName = "code-workspace"
-version = "0.1.0"
+version = "0.2.0"
 identifier = "local.codeworkspace.desktop"
 
 [build]
@@ -33,3 +33,21 @@ useLocalToolsDir = true
 active = true
 targets = ["nsis"]
 icon = ["icons/icon.ico"]
+
+# Ship the pinned ripgrep build alongside its upstream copyright and license texts.
+[bundle.resources]
+"../runtime/ripgrep-15.2.0-x86_64-pc-windows-msvc/rg.exe" = "tools/ripgrep/rg.exe"
+"../runtime/ripgrep-15.2.0-x86_64-pc-windows-msvc/COPYING" = "tools/ripgrep/COPYING"
+"../runtime/ripgrep-15.2.0-x86_64-pc-windows-msvc/LICENSE-MIT" = "tools/ripgrep/LICENSE-MIT"
+"../runtime/ripgrep-15.2.0-x86_64-pc-windows-msvc/UNLICENSE" = "tools/ripgrep/UNLICENSE"
+"../docs/THIRD_PARTY.md" = "licenses/THIRD_PARTY.md"
+
+[bundle.windows.webviewInstallMode]
+# The Microsoft Evergreen runtime installer is available even when the machine is offline.
+type = "offlineInstaller"
+silent = true
+
+[bundle.windows.nsis]
+# Preserve the existing application identifier and per-user installation registry.
+installMode = "currentUser"
+languages = ["SimpChinese", "English"]

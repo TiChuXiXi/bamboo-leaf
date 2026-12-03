@@ -18,6 +18,12 @@ export const useWorkspace = defineStore('workspace', {
       this.refreshing = true
       this.error = ''
       try {
+        if (!this.snapshot) {
+          // Let file browsing start from the bound root while the native Git and ripgrep probes settle.
+          this.snapshot = await getWorkspace(true)
+          this.loading = false
+          if (!this.snapshot) return
+        }
         this.snapshot = await getWorkspace()
       } catch (error) {
         this.error = String(error)

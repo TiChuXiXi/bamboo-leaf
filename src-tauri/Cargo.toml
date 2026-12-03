@@ -1,7 +1,7 @@
 # Define the Windows desktop application and its local integration dependencies.
 [package]
 name = "code-workspace"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Local Windows code and Git workspace"
 

@@ -983,8 +983,9 @@ onBeforeUnmount(() => {
         <span v-else-if="ws.snapshot.git.kind === 'repository'" :title="ws.snapshot.git.root">
           已暂存 {{ ws.snapshot.git.staged }} · 未暂存 {{ ws.snapshot.git.unstaged }} · 未跟踪 {{ ws.snapshot.git.untracked }}
         </span>
+        <span v-else-if="ws.snapshot.git.kind === 'pending'">正在检测 Git</span>
         <span v-else-if="ws.snapshot.git.kind === 'ordinaryDirectory'">普通目录</span>
-        <span v-else-if="ws.snapshot.git.kind === 'unavailable'">Git 不可用</span>
+        <span v-else-if="ws.snapshot.git.kind === 'unavailable'" title="安装 Git for Windows 并加入 PATH 后重开工作台">Git 不可用</span>
         <span v-else :title="ws.snapshot.git.reason">Git 状态读取失败</span>
         <span v-if="current?.info.preview" class="dirty">大文件 · 只读预览</span>
         <span v-else-if="current?.info.readOnly" class="dirty">只读</span>

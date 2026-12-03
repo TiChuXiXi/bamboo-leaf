@@ -10,7 +10,8 @@ const exec = promisify(execFile)
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const runtime = join(root, 'runtime')
 const helper = join(root, 'scripts', 'test-m1-native.ps1')
-const executable = join(runtime, 'cargo-target', 'release', 'code-workspace.exe')
+// M6 reuses the earlier scenarios against an exact copy of the installed program.
+const executable = process.env.CODE_WORKSPACE_TEST_EXE || join(runtime, 'cargo-target', 'release', 'code-workspace.exe')
 let launchNumber = 0
 /** Waits the specified milliseconds without blocking CDP callbacks. */
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -86,18 +87,20 @@ async function connect(port, matches = () => true) {
   return { send, evaluate, close: () => socket.close() }
 }
 
-/** Starts the tested release with a separate profile. Returns its process and the connected page. */
-async function launch(project, phase = 'm1') {
+/** Starts the selected release with an isolated WebView profile. Returns its process, page and start time. */
+async function launch(project, phase = 'm1', options = {}) {
   const port = await loopbackPort()
   // A recently closed WebView can still hold its previous profile and debugging port.
   const profile = phase + '-' + process.pid + '-' + ++launchNumber + '-desktop-webview'
-  const app = spawn(executable, project ? [project] : [], {
+  const started = performance.now()
+  const app = spawn(options.binary ?? executable, project ? [project] : [], {
     cwd: root,
     env: {
       ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
-      WEBVIEW2_USER_DATA_FOLDER: join(runtime, profile),
-      PATH: join(runtime, 'ripgrep-15.2.0-x86_64-pc-windows-msvc') + ';' + process.env.PATH,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: ['--remote-debugging-port=' + port, ...(options.browserArgs ?? [])].join(' '),
+      WEBVIEW2_USER_DATA_FOLDER: options.webviewProfile ?? join(runtime, profile),
+      PATH: options.path ?? (join(runtime, 'ripgrep-15.2.0-x86_64-pc-windows-msvc') + ';' + process.env.PATH),
+      ...(options.profile ? { CODE_WORKSPACE_PROFILE: options.profile } : {}),
     },
     stdio: 'ignore',
   })
@@ -105,7 +108,7 @@ async function launch(project, phase = 'm1') {
   await new Promise((resolve, reject) => { app.once('spawn', resolve); app.once('error', reject) })
   const page = await connect(port)
   await waitText(page, '最近项目', false)
-  return { app, page, port }
+  return { app, page, port, started }
 }
 
 /** Waits for renderer text. If required is false, waits for either a recent list or the welcome title. */

@@ -3,6 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 export type GitStatus =
+  | { kind: 'pending' }
   | { kind: 'unavailable' }
   | { kind: 'ordinaryDirectory' }
   | { kind: 'failed'; reason: string }
@@ -91,7 +92,8 @@ export interface SearchHit {
 export const pickWorkspace = () => invoke<boolean>('pick_workspace')
 
 /** Gets the caller's workspace summary, or null for the launcher. Performs bounded disk I/O. */
-export const getWorkspace = () => invoke<WorkspaceSnapshot | null>('workspace_snapshot')
+/** Loads the bound root immediately or requests the complete workspace and tool snapshot. */
+export const getWorkspace = (metadataOnly = false) => invoke<WorkspaceSnapshot | null>('workspace_snapshot', { metadataOnly })
 
 /** Reads a page at offset in a relative directory. The empty name denotes the root. */
 export const listDirectory = (name: string, offset: number, showGenerated: boolean) =>

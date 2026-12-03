@@ -19,6 +19,6 @@
 | [M3 Git 历史图、文件历史与行级 Blame](M3/context.md) | [M3 进度](M3/progress.md) | LOG、HIST、BLAME、DIFF、REF、WATCH；依赖 M2；**P0 首个 IDEA 核心替代试用版本** | 已完成（2026-12-03） |
 | [M4 完整 Git 日常管理与冲突处理](M4/context.md) | [M4 进度](M4/progress.md) | ADV、REF、CHG、DIFF、Stash、Tag、三方冲突；依赖 M3 | 已完成（2026-12-03） |
 | [M5 Codex 变更审阅与个性化](M5/context.md) | [M5 进度](M5/progress.md) | REV、THEME、ED 预览、APP 设置；依赖 M4 与此前 Git、WATCH、主题骨架 | 已完成（2026-12-03） |
-| [M6 Windows 产品化、性能优化及最终验收](M6/context.md) | [M6 进度](M6/progress.md) | APP、全部 P0/P1、PERF、SAFE、Windows E2E、UAT；依赖 M5；**V1.0 最终验收** | 未开始，M5 前置已完成 |
+| [M6 Windows 产品化、性能优化及最终验收](M6/context.md) | [M6 进度](M6/progress.md) | APP、全部 P0/P1、PERF、SAFE、Windows E2E、UAT；依赖 M5；**V1.0 最终验收** | 0.2.0 候选版实施与验收中 |
 
 所有软件阶段统一交付可启动程序或适用的实际构建、真实功能、源码/锁文件、验证与报告、缺陷及下阶段影响。按[设计 §9](../../docs/design/CODE_WORKSPACE_DESIGN.md#9-分阶段任务与阶段交付标准)和[§12.3](../../docs/design/CODE_WORKSPACE_DESIGN.md#123-每阶段交付报告模板)保存阶段证据；实际报告存于 `docs/acceptance/`。

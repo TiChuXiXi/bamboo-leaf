@@ -25,6 +25,8 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(4);
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GitStatus {
+    // Workspace metadata can render while the full native tool probe is in progress.
+    Pending,
     Unavailable,
     OrdinaryDirectory,
     Failed {
@@ -63,6 +65,24 @@ fn new_tool_job() -> Result<OwnedHandle, String> {
     Ok(job)
 }
 
+/// Resolves a fixed tool name from installer assets or absolute PATH entries, without running it.
+fn tool_path(tool: &str) -> Option<PathBuf> {
+    if tool == "rg"
+        && let Ok(app) = std::env::current_exe()
+        && let Some(folder) = app.parent()
+    {
+        let bundled = folder.join("tools").join("ripgrep").join("rg.exe");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    let name = format!("{tool}.exe");
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(&name))
+        .find(|candidate| candidate.is_file())
+}
+
 /// Starts a fixed program in a checked working directory and returns its process and cleanup job.
 fn spawn_tool(
     tool: &str,
@@ -73,12 +93,7 @@ fn spawn_tool(
     // The inherited Git locator variables can redirect a scoped command outside its workspace.
     // Resolve a real executable before assigning the working directory. Relative PATH entries
     // must never turn a repository file into a tool candidate.
-    let search_path = std::env::var_os("PATH").ok_or("tool_unavailable")?;
-    let executable = std::env::split_paths(&search_path)
-        .filter(|directory| directory.is_absolute())
-        .map(|directory| directory.join(format!("{tool}.exe")))
-        .find(|candidate| candidate.is_file())
-        .ok_or("tool_unavailable")?;
+    let executable = tool_path(tool).ok_or("tool_unavailable")?;
     let mut command = Command::new(executable);
     command
         .current_dir(root)
