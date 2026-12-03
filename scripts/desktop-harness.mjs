@@ -11,6 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const runtime = join(root, 'runtime')
 const helper = join(root, 'scripts', 'test-m1-native.ps1')
 const executable = join(runtime, 'cargo-target', 'release', 'code-workspace.exe')
+let launchNumber = 0
 /** Waits the specified milliseconds without blocking CDP callbacks. */
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -88,12 +89,14 @@ async function connect(port) {
 /** Starts the tested release with a separate profile. Returns its process and the connected page. */
 async function launch(project, phase = 'm1') {
   const port = await loopbackPort()
+  // A recently closed WebView can still hold its previous profile and debugging port.
+  const profile = phase + '-' + process.pid + '-' + ++launchNumber + '-desktop-webview'
   const app = spawn(executable, project ? [project] : [], {
     cwd: root,
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
-      WEBVIEW2_USER_DATA_FOLDER: join(runtime, phase + '-desktop-webview'),
+      WEBVIEW2_USER_DATA_FOLDER: join(runtime, profile),
       PATH: join(runtime, 'ripgrep-15.2.0-x86_64-pc-windows-msvc') + ';' + process.env.PATH,
     },
     stdio: 'ignore',

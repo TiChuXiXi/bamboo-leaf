@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Coordinate a single project window, its lazy file tree, editor panes and recoverable layout.
-import { FileText, Folder, FolderOpen, GitBranch, PanelLeft, Search, RefreshCw, Save } from '@lucide/vue'
+import { FileText, Folder, FolderOpen, GitBranch, History, PanelLeft, Search, RefreshCw, Save } from '@lucide/vue'
 import {
-  NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NSelect, NSpin, NSplit, NTree,
+  NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NPopover, NSelect, NSpin, NSplit, NTree,
 } from 'naive-ui'
 import type { TreeInst, TreeOption } from 'naive-ui'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -20,15 +20,26 @@ import { cssTokens, naiveTokens } from './theme'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
 import { useGitWorkspace } from './git-workspace'
-import type { DiffTarget } from './git-workspace'
+import type { DiffTarget, Repository } from './git-workspace'
+import type { FileHistoryTarget, RevisionDiff } from './git-history'
+import { useBlame } from './blame'
 
 const EditorPane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiff = defineAsyncComponent(() => import('./GitDiff.vue'))
+const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
+const BlameDialog = defineAsyncComponent(() => import('./BlameDialog.vue'))
 const git = useGitWorkspace()
 const gitVisible = ref(false)
 const diffTarget = ref<DiffTarget>()
+const revisionTarget = ref<RevisionDiff>()
+const historyVisible = ref(false)
+const historyTarget = ref<FileHistoryTarget>()
+const historyGeneration = ref(0)
+const blameMode = ref('line')
+const blameDialog = ref(false)
+let historyNonce = 0
 const gitRepo = git.repo
 const gitSnapshot = git.snapshot
 const gitChosen = git.chosen
@@ -65,6 +76,21 @@ const focused = ref('')
 const primary = computed(() => documents.find(active.value))
 const secondary = computed(() => documents.find(second.value))
 const current = computed(() => documents.find(focused.value) ?? primary.value)
+const currentLine = computed(() => {
+  const state = current.value?.state
+  return state ? state.doc.lineAt(state.selection.main.head).number : 1
+})
+const blameDocument = computed(() => {
+  const tab = current.value
+  const repository = gitChosen.value
+  if (!tab || !repository || tab.info.preview) return
+  const path = repositoryPath(tab.path, repository)
+  if (!path) return
+  return { repo: repository.id, path, version: tab.info.version, dirty: tab.dirty, external: !!tab.external, line: currentLine.value }
+})
+const { attribution, hover: blameHover } = useBlame(blameDocument, historyGeneration, blameMode)
+const tooltipBlame = attribution
+const blameModes = [{ label: '行尾归因', value: 'line' }, { label: '悬停归因', value: 'hover' }, { label: '关闭归因', value: 'off' }]
 const jump = ref<{ path: string; line: number; column: number; end: number; id: number }>()
 const selectedPath = computed(() => selected.value[0] ?? '')
 const selectedNode = ref<TreeOption>()
@@ -85,6 +111,7 @@ const controls = [
   { label: '新建文件', key: 'file' }, { label: '新建目录', key: 'directory' },
   { label: '移动或重命名', key: 'move' }, { label: '复制文件', key: 'copy' },
   { label: '移到回收站', key: 'delete' }, { label: '复制相对路径', key: 'path' }, { label: '在此目录搜索', key: 'search' },
+  { label: '文件历史', key: 'history' },
 ]
 const codepages = ['UTF-8', 'UTF-16LE', 'UTF-16BE', 'GBK', 'GB18030', 'Big5', 'windows-1252'].map(value => ({ label: value, value }))
 const endings = ['CRLF', 'LF', 'CR'].map(value => ({ label: value, value }))
@@ -156,6 +183,49 @@ function projectGitPath(path: string): string | null {
   return null
 }
 
+/** Converts a project-relative file into the selected Git worktree's relative path. */
+function repositoryPath(path: string, selectedRepo: Repository): string | null {
+  const workspace = ws.snapshot?.root.replaceAll('\\', '/').replace(/\/$/, '')
+  const root = selectedRepo.root.replaceAll('\\', '/').replace(/\/$/, '')
+  if (!workspace || !path) return null
+  const full = workspace + '/' + path
+  if (!full.toLowerCase().startsWith(root.toLowerCase() + '/')) return null
+  return full.slice(root.length + 1)
+}
+
+/** Opens file history in its closest discovered repository, or locates a full Blame ID. */
+async function showFileHistory(path?: string, oid?: string, original?: string | null) {
+  const projectPath = path ?? current.value?.path
+  if (!projectPath) return
+  const matching = git.repos.value.filter(item => repositoryPath(projectPath, item))
+  const repository = oid ? gitChosen.value : matching.sort((a, b) => b.root.length - a.root.length)[0]
+  const gitPath = repository && repositoryPath(projectPath, repository)
+  if (!repository || !gitPath) return
+  if (gitRepo.value !== repository.id) await git.select(repository.id)
+  if (gitRepo.value !== repository.id) return
+  blameDialog.value = false
+  historyTarget.value = { path: original ?? gitPath, oid, nonce: ++historyNonce }
+  historyVisible.value = true
+}
+
+/** Opens historical data in the central pane while preserving all live editor tabs. */
+function showRevision(revision: RevisionDiff) {
+  revisionTarget.value = revision
+  diffTarget.value = { path: revision.path ?? revision.oldPath ?? '', mode: 'index' }
+}
+
+/** Returns from any Diff or historical snapshot to the existing live editor tab. */
+function closeDiff() {
+  diffTarget.value = undefined
+  revisionTarget.value = undefined
+}
+
+/** Opens or collapses the bottom history panel for the current Git repository. */
+function toggleHistory() {
+  historyTarget.value = undefined
+  historyVisible.value = !historyVisible.value
+}
+
 /** Shows index and working codes separately beside a virtual file-tree row. */
 function treeSuffix({ option }: { option: Record<string, unknown> }) {
   if (typeof option.key !== 'string') return
@@ -165,6 +235,7 @@ function treeSuffix({ option }: { option: Record<string, unknown> }) {
 
 /** Opens Git comparisons without changing any of the existing editor tabs. */
 function showDiff(target: DiffTarget) {
+  revisionTarget.value = undefined
   diffTarget.value = target
   gitVisible.value = true
   search.value = false
@@ -204,7 +275,7 @@ async function expandTree(node: TreeOption) {
 
 /** Selects path in the primary pane without destroying the other tabs' editor state. */
 async function choose(path: string, encoding?: string) {
-  diffTarget.value = undefined
+  closeDiff()
   const tab = await documents.open(path, undefined, true, encoding)
   if (tab && active.value === path) focused.value = path
   return tab
@@ -322,6 +393,7 @@ async function chooseOperation(action: string) {
   const path = selectedPath.value
   const folder = node?.entryKind === 'directory' ? path : parent(path)
   if (action === 'search') { searchScope.value = folder; search.value = true; return }
+  if (action === 'history' && node?.entryKind === 'file') { await showFileHistory(path); return }
   if (action === 'path' && path) {
     try { await navigator.clipboard.writeText(path) } catch (failure) { report(failure) }
     return
@@ -487,7 +559,9 @@ function focusedWindow() {
 }
 
 watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
-watch(gitRepo, () => { diffTarget.value = undefined })
+watch(gitRepo, () => { closeDiff(); historyTarget.value = undefined })
+watch(() => [active.value, second.value], () => { blameDialog.value = false })
+watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
@@ -505,7 +579,7 @@ onMounted(async () => {
   try {
     subscriptions = await Promise.all([
       onFilesChanged(batch => { void refresh(batch); git.schedule() }),
-      getCurrentWindow().listen('workspace-git-changed', () => git.schedule()),
+      getCurrentWindow().listen('workspace-git-changed', () => { historyGeneration.value++; git.schedule() }),
       getCurrentWindow().onCloseRequested(event => { event.preventDefault(); void closeWindow() }),
     ])
   } catch (failure) { report(failure) }
@@ -544,6 +618,9 @@ onBeforeUnmount(() => {
             @click="gitVisible = !gitVisible; search = false; sidebarHidden = false">
             <template #icon><NIcon :component="GitBranch" /></template>
           </NButton>
+          <NButton v-if="gitRepo !== null" size="small" quaternary title="Git 历史" aria-label="Git 历史" @click="toggleHistory">
+            <template #icon><NIcon :component="History" /></template>
+          </NButton>
           <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
         </template>
         <NSelect v-model:value="appearance" class="appearance" size="small" aria-label="主题" :options="appearanceOptions" />
@@ -552,7 +629,7 @@ onBeforeUnmount(() => {
       <NAlert v-if="ws.error || error || status" type="warning" closable class="notice"
         @close="status = ''; error = ''; ws.error = ''">{{ error || status || ws.error }}</NAlert>
 
-      <main v-if="ws.snapshot" class="main">
+      <main v-if="ws.snapshot" class="main" :class="{ 'main-with-history': historyVisible && gitRepo !== null }">
         <NSplit :size="sidebarHidden ? '0px' : sideSize" :disabled="sidebarHidden" min="160px" max="460px"
           :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
           <template #1>
@@ -576,8 +653,8 @@ onBeforeUnmount(() => {
           </template>
 
           <template #2>
-            <GitDiff v-if="diffTarget" :git="git" :target="diffTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
-              :confirm="confirmAction" @close="diffTarget = undefined" @open="choose" @step="stepDiff" />
+            <GitDiff v-if="diffTarget" :git="git" :target="diffTarget" :revision="revisionTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
+              :confirm="confirmAction" @close="closeDiff" @open="choose" @step="stepDiff" />
             <section v-else class="document" aria-label="文档编辑器">
               <div class="document-bar tab-bar" aria-label="打开的标签">
                 <div v-for="tab in tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
@@ -598,6 +675,19 @@ onBeforeUnmount(() => {
                   {{ second ? '关闭分屏' : '分屏' }}
                 </NButton>
                 <NButton quaternary size="tiny" @click="current.wrapped = !current.wrapped">换行显示</NButton>
+                <NButton v-if="gitRepo !== null" quaternary size="tiny" @click="showFileHistory()">文件历史</NButton>
+                <NSelect v-if="blameDocument" v-model:value="blameMode" size="tiny" class="blame-setting"
+                  aria-label="Blame 显示方式" :options="blameModes" />
+                <NButton v-if="blameDocument" quaternary size="tiny" @click="blameDialog = true">逐行归因</NButton>
+                <NPopover v-if="tooltipBlame" trigger="hover" @update:show="show => show && blameHover()">
+                  <template #trigger>
+                    <NButton size="tiny" quaternary :aria-label="tooltipBlame.entry?.oid ? '定位归因提交 ' + tooltipBlame.entry.oid : '当前行归因'"
+                      @click="tooltipBlame.entry?.oid && showFileHistory(undefined, tooltipBlame.entry.oid, tooltipBlame.entry.path)">
+                      第 {{ tooltipBlame.line }} 行归因
+                    </NButton>
+                  </template>
+                  <pre class="blame-tooltip">{{ tooltipBlame.title }}</pre>
+                </NPopover>
                 <NSelect v-model:value="current.languageName" size="tiny" class="language-select" aria-label="语法高亮"
                   :options="['', '纯文本', 'Java', 'JavaScript', 'TypeScript', 'Vue', 'Rust', 'Python', 'JSON', 'XML', 'HTML', 'SQL'].map(value => ({ value, label: value || '自动高亮' }))" />
                 <NSpin v-if="loading" size="small" aria-label="正在读取文件" />
@@ -613,17 +703,25 @@ onBeforeUnmount(() => {
               <div v-if="!primary" class="editor-empty">选择文件以读取内容</div>
               <div v-else class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
-                  <template #1><EditorPane :tab="primary" :jump="jump" @update="documents.update"
+                  <template #1><EditorPane :tab="primary" :jump="jump" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
+                    :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
-                  <template #2><EditorPane :tab="secondary" :jump="jump" @update="documents.update"
+                  <template #2><EditorPane :tab="secondary" :jump="jump" :blame="current === secondary && blameMode === 'line' ? attribution : undefined"
+                    :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
                 </NSplit>
-                <EditorPane v-else :tab="primary" :jump="jump" @update="documents.update"
+                <EditorPane v-else :tab="primary" :jump="jump" :blame="blameMode === 'line' ? attribution : undefined"
+                  :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
                   @focus="tab => focused = tab.path" @save="documents.save" />
               </div>
             </section>
           </template>
         </NSplit>
+        <BlameDialog v-if="blameDialog && blameDocument && current" :document="blameDocument" :text="current.state.doc.toString()"
+          :generation="historyGeneration" @close="blameDialog = false" @select="(oid, original) => showFileHistory(undefined, oid, original)" />
+        <GitHistory v-if="historyVisible && gitRepo !== null" :repo="gitRepo" :target="historyTarget"
+          :generation="historyGeneration" :palette-version="appearance" @close="historyVisible = false"
+          @diff="showRevision" @back="closeDiff" />
       </main>
 
       <main v-else class="launcher">

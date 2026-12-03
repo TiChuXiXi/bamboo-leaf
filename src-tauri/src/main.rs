@@ -5,6 +5,7 @@ mod drafts;
 mod encoding;
 mod files;
 mod git;
+mod history;
 mod local_tools;
 mod search;
 mod settings;
@@ -48,6 +49,8 @@ fn main() {
             git_snapshot,
             git_refs,
             git_diff,
+            git_history,
+            git_history_cancel,
             git_action,
             git_cancel,
             git_track

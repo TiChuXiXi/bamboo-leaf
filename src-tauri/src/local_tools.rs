@@ -99,6 +99,16 @@ fn spawn_tool(
             command.env_remove(key);
         }
     }
+    if tool == "git" && args.contains(&"--no-index") {
+        // A raw comparison of app-owned temporary files needs no repository, config or attributes.
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_ATTR_NOSYSTEM", "1");
+        if let Some(parent) = root.parent() {
+            command.env("GIT_CEILING_DIRECTORIES", parent);
+        }
+    }
     // Only the native reviewed-commit path may provide a private index.
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);

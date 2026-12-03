@@ -6,11 +6,14 @@ import { EditorView, lineNumbers } from '@codemirror/view'
 import { NAlert, NButton, NSelect, NSpin } from 'naive-ui'
 import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { gitError } from './git-workspace'
+import { cancelHistory, historyError, historyRead } from './git-history'
+import type { RevisionDiff } from './git-history'
 import type { Comparison, DiffMode, DiffTarget, GitWorkspace } from './git-workspace'
 
 const props = defineProps<{
   git: GitWorkspace
   target: DiffTarget
+  revision?: RevisionDiff
   dirty: string[]
   pathFor: (path: string) => string | null
   confirm: (message: string) => Promise<boolean>
@@ -62,6 +65,10 @@ async function draw() {
   await nextTick()
   if (!host.value || !diff.value) return
   const { left, right } = diff.value
+  if (props.revision?.snapshot && right.kind === 'text') {
+    unified = new EditorView({ parent: host.value, doc: right.text ?? '', extensions: readOnly })
+    return
+  }
   if ([left.kind, right.kind].some(kind => kind !== 'text' && kind !== 'absent')) return
   if (display.value === 'side') {
     merge = new MergeView({
@@ -86,10 +93,21 @@ async function reload() {
   diff.value = undefined
   destroy()
   try {
-    const data = await props.git.comparison({ path: props.target.path, mode: mode.value }, codec.value ?? undefined)
+    const encoding = codec.value ?? undefined
+    const revision = props.revision
+    let data: Comparison
+    if (revision?.snapshot && revision.path) {
+      const side = await historyRead(revision.repository, 'file', { oid: revision.right, path: revision.path, encoding })
+      data = { left: { label: '', path: '', kind: 'absent', encoding: null, text: null, version: null }, right: side }
+    } else if (revision) {
+      const { left, right, oldPath, path } = revision
+      data = await historyRead(revision.repository, 'diff', { left, right, oldPath, path, encoding })
+    } else {
+      data = await props.git.comparison({ path: props.target.path, mode: mode.value }, encoding)
+    }
     if (id === version) diff.value = data
   } catch (failure) {
-    if (id === version) error.value = gitError(failure)
+    if (id === version) error.value = props.revision ? historyError(failure) : gitError(failure)
   } finally {
     if (id === version) busy.value = false
   }
@@ -129,34 +147,36 @@ const kindLabel: Record<string, string> = {
   binary: '二进制内容', large: '内容超过 Diff 大小上限', encoding: '无法解码，请选择文本编码', object: '此 Git 对象没有可比较的文本',
 }
 watch(() => props.target, next => { mode.value = next.mode })
-watch(() => [props.target.path, mode.value, codec.value, props.git.snapshot.value?.stamp], () => { void reload() }, { immediate: true })
+watch(() => [props.target.path, mode.value, codec.value, props.revision, props.revision ? null : props.git.snapshot.value?.stamp],
+  () => { cancelHistory('file', 'diff'); void reload() }, { immediate: true })
 watch([diff, display], () => { void draw() })
-onBeforeUnmount(() => { version++; destroy() })
+onBeforeUnmount(() => { version++; cancelHistory('file', 'diff'); destroy() })
 </script>
 
 <template>
   <section class="git-diff" aria-label="Git 差异">
     <div class="document-bar actions git-diff-control">
       <strong class="file-name" :title="target.path">{{ target.path }}</strong>
+      <span v-if="revision" class="side-note">{{ revision.snapshot ? '历史快照' : '历史比较' }} · 只读</span>
       <NButton size="tiny" quaternary @click="emit('close')">关闭 Diff</NButton>
     </div>
     <div class="document-bar actions git-diff-control">
-      <NSelect v-model:value="mode" size="tiny" :options="diffModes" class="git-diff-mode" aria-label="比较基线" />
-      <NSelect v-model:value="display" size="tiny" :options="displayOptions" class="appearance" aria-label="Diff 视图" />
+      <NSelect v-if="!revision" v-model:value="mode" size="tiny" :options="diffModes" class="git-diff-mode" aria-label="比较基线" />
+      <NSelect v-if="!revision?.snapshot" v-model:value="display" size="tiny" :options="displayOptions" class="appearance" aria-label="Diff 视图" />
       <NSelect v-model:value="codec" size="tiny" :options="codecs" clearable placeholder="自动编码" class="git-diff-codec" />
-      <NButton quaternary size="tiny" title="上一个文件" @click="emit('step', -1)">上一文件</NButton>
-      <NButton quaternary size="tiny" title="下一个文件" @click="emit('step', 1)">下一文件</NButton>
+      <NButton v-if="!revision" quaternary size="tiny" title="上一个文件" @click="emit('step', -1)">上一文件</NButton>
+      <NButton v-if="!revision" quaternary size="tiny" title="下一个文件" @click="emit('step', 1)">下一文件</NButton>
       <NButton quaternary size="tiny" :disabled="!count" @click="navigate(-1)">上一差异</NButton>
       <NButton quaternary size="tiny" :disabled="!count" @click="navigate(1)">下一差异</NButton>
     </div>
     <div v-if="diff" class="git-diff-identities">
-      <span :title="diff.left.path">{{ diff.left.label }} · {{ diff.left.path }}{{ diff.left.encoding ? ' · ' + diff.left.encoding : '' }}{{ diff.left.kind === 'absent' ? ' · 无文件' : '' }}</span>
-      <span :title="diff.right.path">{{ diff.right.label }} · {{ diff.right.path }}{{ diff.right.encoding ? ' · ' + diff.right.encoding : '' }}{{ diff.right.kind === 'absent' ? ' · 无文件' : '' }}</span>
+      <span v-if="!revision?.snapshot" :title="revision?.left ?? diff.left.path">{{ diff.left.label }} · {{ revision?.left?.slice(0, 12) ?? '' }} {{ diff.left.path }}{{ diff.left.encoding ? ' · ' + diff.left.encoding : '' }}{{ diff.left.kind === 'absent' ? ' · 无文件' : '' }}</span>
+      <span :title="revision?.right ?? diff.right.path">{{ diff.right.label }} · {{ revision?.right.slice(0, 12) ?? '' }} {{ diff.right.path }}{{ diff.right.encoding ? ' · ' + diff.right.encoding : '' }}{{ diff.right.kind === 'absent' ? ' · 无文件' : '' }}</span>
     </div>
     <div v-if="diff" class="document-bar actions git-diff-control">
       <NButton v-if="pathFor(target.path) && diff.right.label === 'Working Tree' && diff.right.kind === 'text'" size="tiny"
         @click="emit('open', pathFor(target.path)!)">打开工作区文件</NButton>
-      <NButton v-if="mode === 'working' && git.snapshot.value?.writable && diff.right.kind !== 'large'"
+      <NButton v-if="!revision && mode === 'working' && git.snapshot.value?.writable && diff.right.kind !== 'large'"
         size="tiny" :disabled="!!git.action.value || !pathFor(target.path) || dirty.includes(pathFor(target.path) ?? '')"
         @click="discard">处理未暂存改动</NButton>
       <span v-if="count" class="side-note">{{ count }} 个差异块</span>

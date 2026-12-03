@@ -1,5 +1,5 @@
 // Bind native folder selection to a window and keep document commands inside that scope.
-use crate::{files, git, local_tools, search, settings, watch};
+use crate::{files, git, history, local_tools, search, settings, watch};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -19,6 +19,9 @@ use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 const MAX_FILES: usize = 256;
 const MAX_ENTRIES: usize = 1024;
 
+// One pending request per window and functional history slot can be cancelled independently.
+type HistoryJobs = HashMap<String, HashMap<String, (u32, Arc<AtomicBool>)>>;
+
 pub struct Sessions {
     roots: Mutex<HashMap<String, PathBuf>>,
     next_window: AtomicU64,
@@ -29,7 +32,8 @@ pub struct Sessions {
     writes: Mutex<()>,
     search_limit: Semaphore,
     startup_error: Mutex<Option<String>>,
-    git_limit: Semaphore,
+    git_limit: Arc<Semaphore>,
+    history_jobs: Mutex<HistoryJobs>,
     git_locks: Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
     git_actions: Mutex<HashMap<String, (u32, Arc<AtomicBool>)>>,
     git_watches: Mutex<HashMap<String, notify::RecommendedWatcher>>,
@@ -49,7 +53,8 @@ impl Default for Sessions {
             writes: Mutex::default(),
             search_limit: Semaphore::new(3),
             startup_error: Mutex::default(),
-            git_limit: Semaphore::new(4),
+            git_limit: Arc::new(Semaphore::new(4)),
+            history_jobs: Mutex::default(),
             git_locks: Mutex::default(),
             git_actions: Mutex::default(),
             git_watches: Mutex::default(),
@@ -71,6 +76,16 @@ impl Sessions {
             .lock()
             .expect("git watch mutex")
             .remove(label);
+        if let Some(jobs) = self
+            .history_jobs
+            .lock()
+            .expect("history mutex")
+            .remove(label)
+        {
+            for (_, cancel) in jobs.into_values() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
         if let Some((_, cancel)) = self
             .git_actions
             .lock()
@@ -712,6 +727,77 @@ pub async fn git_diff(
         git::diff(repository, &path, &mode, encoding.as_deref())
     })
     .await
+}
+
+/// Runs a scoped history read with one cancellable job per window/slot. Returns native result data.
+#[tauri::command]
+pub async fn git_history(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    slot: String,
+    id: u32,
+    request: history::Read,
+) -> Result<history::ResultData, String> {
+    if !matches!(
+        slot.as_str(),
+        "log" | "detail" | "diff" | "compare" | "blame" | "file" | "hover" | "blamePage"
+    ) {
+        return Err("git_history_request".into());
+    }
+    let label = window.label().to_owned();
+    let sessions = app.state::<Sessions>();
+    let root = sessions.root(&label).ok_or("workspace_required")?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut jobs = sessions.history_jobs.lock().expect("history mutex");
+        let slots = jobs.entry(label.clone()).or_default();
+        if let Some((old_id, old)) = slots.get(&slot) {
+            if *old_id >= id {
+                return Err("git_cancelled".into());
+            }
+            old.store(true, Ordering::Relaxed);
+        }
+        slots.insert(slot.clone(), (id, cancel.clone()));
+    }
+    let permit = sessions
+        .git_limit
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "local_io_busy")?;
+    let token = cancel.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
+        if token.load(Ordering::Relaxed) {
+            return Err("git_cancelled".into());
+        }
+        let repository = git::identify(&root, &repo)?;
+        history::read(&repository, &request, &token)
+    })
+    .await;
+    let mut jobs = sessions.history_jobs.lock().expect("history mutex");
+    if let Some(slots) = jobs.get_mut(&label)
+        && slots.get(&slot).is_some_and(|(active, _)| *active == id)
+    {
+        slots.remove(&slot);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("git_cancelled".into());
+    }
+    result.map_err(|_| "git_history_request".to_owned())?
+}
+
+/// Cancels a specific observed history request without changing repository state.
+#[tauri::command]
+pub fn git_history_cancel(window: WebviewWindow, app: AppHandle, slot: String, id: u32) {
+    let sessions = app.state::<Sessions>();
+    let jobs = sessions.history_jobs.lock().expect("history mutex");
+    if let Some((active, cancel)) = jobs.get(window.label()).and_then(|slots| slots.get(&slot))
+        && *active == id
+    {
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Performs one confirmed mutation for this window. A remote failure after a successful

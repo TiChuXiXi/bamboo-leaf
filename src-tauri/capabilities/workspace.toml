@@ -25,6 +25,8 @@ permissions = [
   "allow-git-snapshot",
   "allow-git-refs",
   "allow-git-diff",
+  "allow-git-history",
+  "allow-git-history-cancel",
   "allow-git-action",
   "allow-git-cancel",
   "allow-git-track",

@@ -23,6 +23,8 @@ fn main() {
             "git_snapshot",
             "git_refs",
             "git_diff",
+            "git_history",
+            "git_history_cancel",
             "git_action",
             "git_cancel",
             "git_track",

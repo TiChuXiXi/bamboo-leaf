@@ -27,11 +27,11 @@ impl Repository {
 
 const STATUS_LIMIT: u64 = 4 * 1024 * 1024;
 const INDEX_LIMIT: u64 = 32 * 1024 * 1024;
-const BLOB_LIMIT: u64 = 512 * 1024;
+pub(crate) const BLOB_LIMIT: u64 = 512 * 1024;
 
 pub struct Repository {
-    root: PathBuf,
-    scope: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) scope: PathBuf,
     git_dir: PathBuf,
     index: PathBuf,
     pub common_dir: PathBuf,
@@ -95,18 +95,18 @@ pub struct Refs {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffSide {
-    label: &'static str,
-    path: String,
-    kind: &'static str,
-    encoding: Option<&'static str>,
-    text: Option<String>,
-    version: Option<String>,
+    pub(crate) label: &'static str,
+    pub(crate) path: String,
+    pub(crate) kind: &'static str,
+    pub(crate) encoding: Option<&'static str>,
+    pub(crate) text: Option<String>,
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct Diff {
-    left: DiffSide,
-    right: DiffSide,
+    pub(crate) left: DiffSide,
+    pub(crate) right: DiffSide,
 }
 
 #[derive(Deserialize)]
@@ -166,7 +166,7 @@ fn failure(args: &[&str], error: &[u8]) -> String {
 }
 
 /// Runs one native-constructed Git command and returns bounded stdout or a classified error.
-fn command(
+pub(crate) fn command(
     repo: &Path,
     args: &[&str],
     limit: u64,
@@ -182,7 +182,7 @@ fn command(
 }
 
 /// Reads a UTF-8 Git token, stripping only the command's output line ending.
-fn line(output: &[u8]) -> Result<&str, String> {
+pub(crate) fn line(output: &[u8]) -> Result<&str, String> {
     std::str::from_utf8(output)
         .map(|s| s.trim_end_matches(['\r', '\n']))
         .map_err(|_| "invalid_git_output".into())
@@ -318,7 +318,7 @@ fn option(id: String, repo: Repository) -> RepoOption {
 }
 
 /// Returns whether s is a full Git SHA-1 or SHA-256 object ID.
-fn object_id(s: &str) -> bool {
+pub(crate) fn object_id(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -440,7 +440,7 @@ fn index_data(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Returns a lowercase SHA-256 version of the supplied bytes.
-fn fingerprint(bytes: &[u8]) -> String {
+pub(crate) fn fingerprint(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut result = String::new();
     for byte in Sha256::digest(bytes) {
@@ -548,7 +548,7 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
 }
 
 /// Decodes a bounded blob or working file. A missing side, binary blob or size limit is explicit.
-fn side(
+pub(crate) fn side(
     label: &'static str,
     path: String,
     bytes: Option<Vec<u8>>,
@@ -607,6 +607,18 @@ fn object(
     oid: &str,
     codec: Option<&str>,
 ) -> Result<DiffSide, String> {
+    object_with_cancel(repo, label, path, oid, codec, None)
+}
+
+/// Returns the decoded object using a caller cancellation token during the native read.
+pub(crate) fn object_with_cancel(
+    repo: &Repository,
+    label: &'static str,
+    path: &str,
+    oid: &str,
+    codec: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<DiffSide, String> {
     if oid.is_empty() || oid.bytes().all(|byte| byte == b'0') {
         return Ok(side(label, path.into(), None, codec));
     }
@@ -616,9 +628,15 @@ fn object(
     // Closing a bounded output pipe caps large object reads without a separate size probe.
     let (ok, bytes, _) = match local_tools::git(
         &repo.root,
-        &["cat-file", "blob", oid],
+        &[
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+            "cat-file",
+            "blob",
+            oid,
+        ],
         BLOB_LIMIT,
-        None,
+        cancel,
         None,
     ) {
         Err(error) if error == "tool_output_limit" => {
@@ -647,7 +665,7 @@ fn object(
 }
 
 /// Returns the raw working bytes after validating the opened Windows path. Absent files are distinct.
-fn working(repo: &Repository, path: &str) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn working(repo: &Repository, path: &str) -> Result<Option<Vec<u8>>, String> {
     let relative = files::relative(path)?;
     let candidate = repo.root.join(relative);
     match fs::symlink_metadata(&candidate) {
@@ -777,7 +795,7 @@ impl Drop for IndexLock {
 }
 
 /// Returns the proven current HEAD, including None when this worktree is still unborn.
-fn head(repo: &Repository) -> Result<Option<String>, String> {
+pub(crate) fn head(repo: &Repository) -> Result<Option<String>, String> {
     let (ok, data, _) = local_tools::git(
         &repo.root,
         &["rev-parse", "--verify", "HEAD"],

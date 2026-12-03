@@ -1,17 +1,88 @@
 <script setup lang="ts">
 // Mount one active CodeMirror view for this pane; inactive tabs retain their EditorState.
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { EditorView } from '@codemirror/view'
+import { Decoration, EditorView } from '@codemirror/view'
+import { Facet, StateEffect, StateField } from '@codemirror/state'
+import type { BlameCaption } from './blame'
 import type { DocumentTab } from './documents'
 import type { EditorState } from '@codemirror/state'
 import { loadLanguage, viewKeys } from './editor'
 
-const props = defineProps<{ tab: DocumentTab | undefined; jump?: { path: string; line: number; column: number; end: number; id: number } }>()
-const emit = defineEmits<{ update: [tab: DocumentTab, state: EditorState]; focus: [tab: DocumentTab]; save: [tab: DocumentTab] }>()
+const props = defineProps<{
+  tab: DocumentTab | undefined
+  jump?: { path: string; line: number; column: number; end: number; id: number }
+  blame?: BlameCaption
+  blameHover?: () => Promise<string | undefined>
+}>()
+const emit = defineEmits<{
+  update: [tab: DocumentTab, state: EditorState]
+  focus: [tab: DocumentTab]
+  save: [tab: DocumentTab]
+  blame: [oid: string]
+}>()
 const host = ref<HTMLElement>()
 let view: EditorView | undefined
 let owner: DocumentTab | undefined
 let languageRequest = 0
+const paneKeys = Facet.define<boolean>()
+const blameChange = StateEffect.define<BlameCaption | undefined>()
+
+const blameField = StateField.define({
+  /** Starts with no inline attribution in a newly configured editor state. */
+  create: () => Decoration.none,
+  /** Adds a line attribute for CSS to display outside of CodeMirror's editable content. */
+  update(value, transaction) {
+    let current = transaction.docChanged ? Decoration.none : value
+    for (const effect of transaction.effects) {
+      if (!effect.is(blameChange)) continue
+      const caption = effect.value
+      current = caption && caption.line <= transaction.state.doc.lines
+        ? Decoration.set([Decoration.line({ attributes: {
+          'data-blame': caption.text,
+          'data-blame-id': caption.entry?.oid ?? '',
+          'title': caption.title,
+        } }).range(transaction.state.doc.line(caption.line).from)])
+        : Decoration.none
+    }
+    return current
+  },
+  provide: field => EditorView.decorations.from(field),
+})
+
+/** Returns the rendered attribution line if the pointer is past the actual editable text. */
+function annotationAt(event: MouseEvent, instance: EditorView) {
+  const element = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-blame-id]') : null
+  const caption = props.blame
+  if (!element || !caption?.entry?.oid || element.dataset.blameId !== caption.entry.oid || caption.line > instance.state.doc.lines) return
+  const end = instance.coordsAtPos(instance.state.doc.line(caption.line).to, -1)
+  if (end && event.clientX >= end.right + 6) return element
+}
+
+const blameInteractions = EditorView.domEventHandlers({
+  /** Opens the commit belonging to an actual line-end annotation click, preserving live text. */
+  click(event, instance) {
+    const oid = annotationAt(event, instance)?.dataset.blameId
+    if (!oid) return false
+    emit('blame', oid)
+    return true
+  },
+  /** Enriches an annotated line's tooltip with its committed message on demand. */
+  mouseover(event, instance) {
+    const element = annotationAt(event, instance)
+    if (!element || element.dataset.blameHover === 'true') return
+    element.dataset.blameHover = 'true'
+    void props.blameHover?.().then(message => {
+      if (message && element.isConnected) element.title += '\n' + message
+    })
+  },
+})
+
+/** Updates one ephemeral line annotation without changing selection or undo history. */
+function updateBlame() {
+  // A disk reload can replace the tab state before this view has mounted that version.
+  if (!view || view.state !== owner?.state || view.state.field(blameField, false) === undefined) return
+  view.dispatch({ effects: blameChange.of(props.blame) })
+}
 
 /** Releases the pane view and stores its scroll offset in the owning tab. */
 function unmount() {
@@ -76,23 +147,21 @@ async function mount() {
   const current = view
   current.scrollDOM.onscroll = () => { tab.scroll = current.scrollDOM.scrollTop }
   // A compartment keeps the keyboard handler local to this pane across tab switches.
-  const { StateEffect } = await import('@codemirror/state')
-  if (current !== view) return
   if (!current.state.facet(paneKeys).length) {
-    current.dispatch({ effects: StateEffect.appendConfig.of([paneKeys.of(true), viewKeys(() => emit('save', tab))]) })
+    current.dispatch({ effects: StateEffect.appendConfig.of([paneKeys.of(true), blameField, blameInteractions, viewKeys(() => emit('save', tab))]) })
   }
+  updateBlame()
   current.requestMeasure({ read: () => tab.scroll, write: scroll => { if (view === current) current.scrollDOM.scrollTop = scroll } })
   applyWrap()
   void applyLanguage()
   if (props.jump?.path === tab.path) applyJump()
 }
 
-import { Facet } from '@codemirror/state'
-const paneKeys = Facet.define<boolean>()
 watch(() => [props.tab, props.tab?.revision], () => { void mount() }, { immediate: true })
 watch(() => props.tab?.languageName, () => { void applyLanguage() })
 watch(() => props.tab?.wrapped, applyWrap)
 watch(() => props.jump?.id, applyJump)
+watch(() => props.blame, updateBlame)
 onBeforeUnmount(unmount)
 </script>
 
