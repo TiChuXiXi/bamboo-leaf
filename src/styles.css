@@ -53,3 +53,32 @@ button { font: inherit; }
 .launcher > .n-icon { color: var(--accent); }
 .launcher h1 { margin: 12px 0 0; font-size: 20px; }
 .launcher p { color: var(--muted); margin: 8px 0; }
+
+/* Project navigation, tabs, split panes and bounded search results share workbench tokens. */
+.files { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+.project-tree { flex: 1; min-height: 0; }
+.file-controls, .actions, .search-options { display: flex; align-items: center; gap: 6px; }
+.actions { flex-wrap: wrap; }
+.tab-bar { overflow: auto hidden; justify-content: flex-start; padding: 0; gap: 0; }
+.editor-tab { display: flex; align-items: center; flex: none; border-right: 1px solid var(--border); padding-right: 2px; }
+.editor-tab.active { background: var(--selected); }
+.editors, .editor-pane { flex: 1; min-height: 0; overflow: hidden; }
+.editors > .n-split, .editor-pane { height: 100%; }
+.editor-pane { display: flex; flex-direction: column; }
+.document-bar.actions { height: auto; min-height: 36px; }
+.language-select { width: 110px; }
+.search-panel { height: 100%; display: flex; flex-direction: column; background: var(--panel); }
+.search-query, .dialog-fields { display: grid; gap: 8px; padding: 8px; }
+.search-options { flex-wrap: wrap; }
+.search-results { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px; }
+.search-results .file-button { height: auto; min-height: 30px; }
+.result-label { display: grid; min-width: 0; text-align: left; padding: 4px 0; }
+.result-label > * { text-overflow: ellipsis; overflow: hidden; }
+.result-label > span { color: var(--muted); }
+.recent { max-width: min(70vw, 640px); max-height: 42vh; overflow: auto; width: 100%; margin-top: 12px; }
+.recent h2 { font-size: 13px; text-align: left; }
+.recent-row { display: flex; justify-content: space-between; }
+.recent-row > :first-child { overflow: hidden; min-width: 0; }
+.operation-dialog { width: min(440px, 90vw); }
+.compare-dialog { width: min(920px, 90vw); }
+.compare-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

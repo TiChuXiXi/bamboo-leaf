@@ -1,15 +1,14 @@
 // Bind native folder selection to a window and keep document commands inside that scope.
-use crate::{encoding, local_tools};
+use crate::{files, local_tools, search, settings, watch};
 use serde::Serialize;
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::Read,
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -19,13 +18,17 @@ use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 
 const MAX_FILES: usize = 256;
 const MAX_ENTRIES: usize = 1024;
-const MAX_DOCUMENT: u64 = 256 * 1024;
 
 pub struct Sessions {
     roots: Mutex<HashMap<String, PathBuf>>,
     next_window: AtomicU64,
     scans: Semaphore,
     scans_in_flight: Mutex<HashMap<String, ()>>,
+    watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+    searches: Mutex<HashMap<String, (u32, Arc<AtomicBool>)>>,
+    writes: Mutex<()>,
+    search_limit: Semaphore,
+    startup_error: Mutex<Option<String>>,
 }
 
 impl Default for Sessions {
@@ -36,6 +39,11 @@ impl Default for Sessions {
             next_window: AtomicU64::new(1),
             scans: Semaphore::new(3),
             scans_in_flight: Mutex::default(),
+            watchers: Mutex::default(),
+            searches: Mutex::default(),
+            writes: Mutex::default(),
+            search_limit: Semaphore::new(3),
+            startup_error: Mutex::default(),
         }
     }
 }
@@ -44,6 +52,10 @@ impl Sessions {
     /// Removes the mapping for a closed label and releases its owned path. Returns no value.
     pub fn remove(&self, label: &str) {
         self.roots.lock().expect("sessions mutex").remove(label);
+        self.watchers.lock().expect("watch mutex").remove(label);
+        if let Some((_, cancel)) = self.searches.lock().expect("search mutex").remove(label) {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Returns a snapshot of the canonical root bound to label. Reads only in-memory metadata.
@@ -67,7 +79,7 @@ pub struct Snapshot {
 }
 
 /// Returns a user-facing Windows path without the verbatim prefix. Performs no I/O.
-fn display_path(path: &Path) -> String {
+pub fn display_path(path: &Path) -> String {
     let display = path.to_string_lossy();
     if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
         return format!(r"\\{unc}");
@@ -89,7 +101,7 @@ fn canonical_folder(path: &Path) -> Result<PathBuf, String> {
 /// project, or opens a new project window. Returns true when the caller acquires a root.
 #[tauri::command]
 pub async fn pick_workspace(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
         let selected = app
             .dialog()
             .file()
@@ -100,56 +112,115 @@ pub async fn pick_workspace(window: WebviewWindow, app: AppHandle) -> Result<boo
             return Ok(false);
         };
         let path = selected.into_path().map_err(|error| error.to_string())?;
-        let root = canonical_folder(&path)?;
-        let label = window.label();
-        let sessions = app.state::<Sessions>();
-        let mut roots = sessions.roots.lock().expect("sessions mutex");
-        let title = format!(
-            "代码工作台 · {}",
-            root.file_name().map_or_else(
-                || display_path(&root),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        );
-
-        if app.get_webview_window(label).is_none() {
-            return Err("window_closed".into());
-        }
-        if let Some((existing, _)) = roots.iter().find(|(_, existing)| **existing == root) {
-            let existing = existing.clone();
-            drop(roots);
-            let existing = app.get_webview_window(&existing).ok_or("window_opening")?;
-            let _ = existing.unminimize();
-            existing.set_focus().map_err(|error| error.to_string())?;
-            return Ok(false);
-        }
-        if label == "main" && !roots.contains_key(label) {
-            roots.insert(label.to_owned(), root);
-            drop(roots);
-            let _ = window.set_title(&title);
-            return Ok(true);
-        }
-
-        let number = sessions.next_window.fetch_add(1, Ordering::Relaxed);
-        let project_label = format!("project-{number}");
-        // Register before creating the WebView so its first IPC request sees its own root.
-        roots.insert(project_label.clone(), root);
-        drop(roots);
-        match WebviewWindowBuilder::new(&app, &project_label, WebviewUrl::App("index.html".into()))
-            .title(title)
-            .inner_size(1120.0, 740.0)
-            .min_inner_size(650.0, 480.0)
-            .build()
-        {
-            Ok(_) => Ok(false),
-            Err(error) => {
-                sessions.remove(&project_label);
-                Err(error.to_string())
-            }
-        }
+        bind_root(&app, &window, &path)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Registers a selected or previously opened root with the caller. Returns true when this
+/// window gains the root. An existing project is focused and a distinct root gets a new window.
+fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<bool, String> {
+    let root = canonical_folder(path)?;
+    let label = window.label();
+    let sessions = app.state::<Sessions>();
+    let mut roots = sessions.roots.lock().expect("sessions mutex");
+    let title = format!(
+        "代码工作台 · {}",
+        root.file_name().map_or_else(
+            || display_path(&root),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    );
+
+    if app.get_webview_window(label).is_none() {
+        return Err("window_closed".into());
+    }
+    if let Some((existing, _)) = roots.iter().find(|(_, existing)| **existing == root) {
+        let existing = existing.clone();
+        drop(roots);
+        let existing = app.get_webview_window(&existing).ok_or("window_opening")?;
+        let _ = existing.unminimize();
+        existing.set_focus().map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    if label == "main" && !roots.contains_key(label) {
+        roots.insert(label.to_owned(), root.clone());
+        drop(roots);
+        let _ = settings::remember(app, display_path(&root), false);
+        let _ = window.set_title(&title);
+        restore_geometry(app, window, &root);
+        return Ok(true);
+    }
+
+    let number = sessions.next_window.fetch_add(1, Ordering::Relaxed);
+    let project_label = format!("project-{number}");
+    // Register before creating the WebView so its first IPC request sees its own root.
+    roots.insert(project_label.clone(), root.clone());
+    drop(roots);
+    let _ = settings::remember(app, display_path(&root), false);
+    match WebviewWindowBuilder::new(app, &project_label, WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(1120.0, 740.0)
+        .min_inner_size(650.0, 480.0)
+        .build()
+    {
+        Ok(window) => {
+            restore_geometry(app, &window, &root);
+            Ok(false)
+        }
+        Err(error) => {
+            sessions.remove(&project_label);
+            Err(error.to_string())
+        }
+    }
+}
+
+/// Applies the saved Windows bounds when they intersect a connected monitor. Maximization
+/// is restored independently, so a removed monitor never hides the entire window.
+fn restore_geometry(app: &AppHandle, window: &WebviewWindow, root: &Path) {
+    let Ok(layout) = settings::load_layout(app, &display_path(root)) else {
+        return;
+    };
+    let Some(bounds) = layout.geometry else {
+        return;
+    };
+    if let Ok(monitors) = window.available_monitors() {
+        for monitor in monitors {
+            let pos = monitor.position();
+            let size = monitor.size();
+            let x = i64::from(bounds.x);
+            let y = i64::from(bounds.y);
+            if x >= i64::from(pos.x)
+                && x + 96 < i64::from(pos.x) + i64::from(size.width)
+                && y >= i64::from(pos.y)
+                && y + 48 < i64::from(pos.y) + i64::from(size.height)
+            {
+                let _ = window.set_size(tauri::PhysicalSize::new(
+                    bounds.width.clamp(650, size.width.max(650)),
+                    bounds.height.clamp(480, size.height.max(480)),
+                ));
+                let _ = window.set_position(tauri::PhysicalPosition::new(bounds.x, bounds.y));
+                break;
+            }
+        }
+    }
+    if bounds.maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// Binds the optional native startup path to the launcher. Reports failures in the launcher
+/// while leaving the folder picker available for recovery.
+pub fn open_startup(app: &AppHandle, path: &Path) {
+    if let Some(window) = app.get_webview_window("main")
+        && let Err(error) = bind_root(app, &window, path)
+    {
+        *app.state::<Sessions>()
+            .startup_error
+            .lock()
+            .expect("startup error mutex") = Some(error);
+    }
 }
 
 /// Lists regular root-level files with explicit enumeration caps. Reads only the chosen root.
@@ -197,6 +268,15 @@ pub async fn workspace_snapshot(
     tauri::async_runtime::spawn_blocking(move || {
         let sessions = app.state::<Sessions>();
         let Some(root) = sessions.root(&label) else {
+            if label == "main"
+                && let Some(error) = sessions
+                    .startup_error
+                    .lock()
+                    .expect("startup error mutex")
+                    .take()
+            {
+                return Err(error);
+            }
             return Ok(None);
         };
         let _permit = sessions.scans.try_acquire().map_err(|_| "local_io_busy")?;
@@ -226,7 +306,7 @@ pub async fn workspace_snapshot(
 
 /// Returns the normalized path of the opened file handle, preventing a swapped reparse point
 /// from redirecting a read outside the registered root. Calls the Windows file API.
-fn final_path(file: &File) -> Result<PathBuf, String> {
+pub fn final_path(file: &File) -> Result<PathBuf, String> {
     let handle = file.as_raw_handle();
     // Call first with an empty buffer to get the exact required UTF-16 capacity.
     let length = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
@@ -243,86 +323,281 @@ fn final_path(file: &File) -> Result<PathBuf, String> {
     )))
 }
 
-/// Reads and decodes one root-level regular file, enforcing the byte limit after opening.
-/// Returns document metadata and text. Never writes to the selected directory.
-fn read_scoped(root: &Path, name: &str) -> Result<encoding::Document, String> {
-    let mut components = Path::new(name).components();
-    if name.contains(['/', '\\', ':', '\0'])
-        || !matches!(components.next(), Some(Component::Normal(_)))
-        || components.next().is_some()
-    {
-        return Err("invalid_relative_path".into());
-    }
-    let path = root.join(name);
-    let metadata =
-        fs::symlink_metadata(&path).map_err(|error| format!("file_unavailable: {error}"))?;
-    if !metadata.is_file() {
-        return Err("regular_file_required".into());
-    }
-    let file = File::open(&path).map_err(|error| format!("file_open_failed: {error}"))?;
-    if final_path(&file)?.parent() != Some(root) {
-        return Err("path_outside_workspace".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_DOCUMENT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("file_read_failed: {error}"))?;
-    if bytes.len() as u64 > MAX_DOCUMENT {
-        return Err("document_size_limit".into());
-    }
-    encoding::decode(&bytes)
-}
-
-/// Reads name from the window's registered root and returns the decoded document.
-/// The caller supplies no project ID or absolute path. Disk reads run off the UI thread.
-#[tauri::command]
-pub async fn read_document(
+/// Runs bounded project I/O for a live window. Returns the operation result and releases
+/// its permit before returning to the renderer.
+async fn scoped<T: Send + 'static>(
     window: WebviewWindow,
     app: AppHandle,
-    name: String,
-) -> Result<encoding::Document, String> {
+    task: impl FnOnce(&Path, &Sessions) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let sessions = app.state::<Sessions>();
         let root = sessions.root(&label).ok_or("workspace_required")?;
         let _permit = sessions.scans.try_acquire().map_err(|_| "local_io_busy")?;
-        read_scoped(&root, &name)
+        task(&root, &sessions)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Returns a directory page under the caller's project. Does not modify files.
+#[tauri::command]
+pub async fn list_directory(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+    offset: usize,
+    show_generated: bool,
+) -> Result<files::TreePage, String> {
+    scoped(window, app, move |root, _| {
+        files::list(root, &name, offset, show_generated)
+    })
+    .await
+}
 
-    /// Checks root-only reads, Windows alternate streams and the UTF-8 size cap in an isolated
-    /// directory. Takes no parameters, returns no value and removes the fixtures on drop.
-    #[test]
-    fn reads_only_scoped_root_files() {
-        let parent = tempfile::tempdir().unwrap();
-        let project = parent.path().join("工作区");
-        fs::create_dir(&project).unwrap();
-        let root = canonical_folder(&project).unwrap();
-        fs::write(parent.path().join("外部.txt"), "outside").unwrap();
-        fs::write(project.join("正文.txt"), "中文内容").unwrap();
-        assert_eq!(read_scoped(&root, "正文.txt").unwrap().text, "中文内容");
-        assert_eq!(
-            read_scoped(&root, "../外部.txt").unwrap_err(),
-            "invalid_relative_path"
-        );
-        assert_eq!(
-            read_scoped(&root, "正文.txt:hidden").unwrap_err(),
-            "invalid_relative_path"
-        );
-        fs::write(
-            project.join("大文件.txt"),
-            vec![b'a'; MAX_DOCUMENT as usize + 1],
-        )
-        .unwrap();
-        assert_eq!(
-            read_scoped(&root, "大文件.txt").unwrap_err(),
-            "document_size_limit"
-        );
+/// Returns one relative document and disk version for the calling window.
+#[tauri::command]
+pub async fn read_document(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+    encoding: Option<String>,
+) -> Result<files::OpenDocument, String> {
+    scoped(window, app, move |root, _| {
+        files::read(root, &name, encoding.as_deref())
+    })
+    .await
+}
+
+/// Saves one versioned document and returns the format and version that actually reached disk.
+#[tauri::command]
+pub async fn save_document(
+    window: WebviewWindow,
+    app: AppHandle,
+    input: files::SaveInput,
+) -> Result<files::OpenDocument, String> {
+    scoped(window, app, move |root, sessions| {
+        let _write = sessions.writes.lock().expect("file writes mutex");
+        files::save(root, input)
+    })
+    .await
+}
+
+/// Applies a scoped filesystem mutation. Returns no payload after OS success.
+#[tauri::command]
+pub async fn change_entry(
+    window: WebviewWindow,
+    app: AppHandle,
+    action: String,
+    name: String,
+    target: Option<String>,
+) -> Result<(), String> {
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    scoped(window, app, move |root, sessions| {
+        let _write = sessions.writes.lock().expect("file writes mutex");
+        files::change(root, &action, &name, target.as_deref(), owner)
+    })
+    .await
+}
+
+/// Starts the current window's watcher once. Releases it with the window session.
+#[tauri::command]
+pub async fn watch_workspace(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    let label = window.label().to_owned();
+    let events = app.clone();
+    scoped(window, app, move |root, sessions| {
+        let mut watchers = sessions.watchers.lock().expect("watch mutex");
+        if !watchers.contains_key(&label) {
+            let watcher = watch::start(root.to_owned(), label.clone(), events)?;
+            if sessions.root(&label).is_none() {
+                return Err("window_closed".into());
+            }
+            watchers.insert(label, watcher);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Starts and streams the caller's scoped search and returns a result-limit indicator.
+/// A newer search in this window cancels the preexisting search.
+#[tauri::command]
+pub async fn search_workspace(
+    window: WebviewWindow,
+    app: AppHandle,
+    query: search::Query,
+    results: tauri::ipc::Channel<search::Hit>,
+) -> Result<bool, String> {
+    let label = window.label().to_owned();
+    let id = query.id;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let sessions = app.state::<Sessions>();
+    if sessions.root(&label).is_none() {
+        return Err("workspace_required".into());
     }
+    {
+        let mut requests = sessions.searches.lock().expect("search mutex");
+        if requests
+            .get(&label)
+            .is_some_and(|(current, _)| *current >= id)
+        {
+            return Err("search_cancelled".into());
+        }
+        if let Some((_, old)) = requests.insert(label.clone(), (id, Arc::clone(&cancel))) {
+            old.store(true, Ordering::Relaxed);
+        }
+    }
+    let worker = app.clone();
+    let worker_label = label.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let sessions = worker.state::<Sessions>();
+        let root = sessions.root(&worker_label).ok_or("workspace_required")?;
+        let _permit = sessions
+            .search_limit
+            .try_acquire()
+            .map_err(|_| "local_io_busy")?;
+        search::run(&root, &query, &cancel, &results)
+    })
+    .await;
+    let mut requests = sessions.searches.lock().expect("search mutex");
+    if requests
+        .get(&label)
+        .is_some_and(|(current, _)| *current == id)
+    {
+        requests.remove(&label);
+    }
+    result.map_err(|e| e.to_string())?
+}
+
+/// Cancels only a search matching this window and request id. Returns no payload.
+#[tauri::command]
+pub fn cancel_search(window: WebviewWindow, app: AppHandle, id: u32) {
+    let sessions = app.state::<Sessions>();
+    let requests = sessions.searches.lock().expect("search mutex");
+    if let Some((current, cancel)) = requests.get(window.label())
+        && *current == id
+    {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Returns the remembered workspace paths for the launcher. Reads application settings.
+#[tauri::command]
+pub async fn recent_workspaces(app: AppHandle) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || settings::recent(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Opens or removes one previously selected, recorded workspace. Arbitrary paths are rejected.
+#[tauri::command]
+pub async fn use_recent(
+    window: WebviewWindow,
+    app: AppHandle,
+    root: String,
+    remove: bool,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !settings::recent(&app)?.contains(&root) {
+            return Err("recent_workspace_missing".into());
+        }
+        if remove {
+            settings::remember(&app, root, true)?;
+            return Ok(false);
+        }
+        bind_root(&app, &window, Path::new(&root))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Loads the current workbench layout from application settings.
+#[tauri::command]
+pub async fn workspace_layout(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<settings::Layout, String> {
+    let data = app.clone();
+    scoped(window, app, move |root, _| {
+        settings::load_layout(&data, &display_path(root))
+    })
+    .await
+}
+
+/// Persists the layout for this window's root. Updates application data only.
+#[tauri::command]
+pub async fn save_layout(
+    window: WebviewWindow,
+    app: AppHandle,
+    mut layout: settings::Layout,
+) -> Result<(), String> {
+    let data = app.clone();
+    let source = window.clone();
+    scoped(window, app, move |root, _| {
+        let root = display_path(root);
+        let maximized = source.is_maximized().unwrap_or(false);
+        layout.geometry = if maximized {
+            settings::load_layout(&data, &root)?
+                .geometry
+                .map(|mut previous| {
+                    previous.maximized = true;
+                    previous
+                })
+                .or(Some(settings::Geometry {
+                    x: 0,
+                    y: 0,
+                    width: 1120,
+                    height: 740,
+                    maximized: true,
+                }))
+        } else {
+            source
+                .outer_position()
+                .ok()
+                .zip(source.inner_size().ok())
+                .map(|(position, size)| settings::Geometry {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized,
+                })
+        };
+        settings::write_layout(&data, root, layout)
+    })
+    .await
+}
+
+/// Destroys only the invoking window after its renderer confirms document handling.
+#[tauri::command]
+pub fn close_workspace(window: WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|error| error.to_string())
+}
+
+/// Retrieves bounded recovery buffers for the invoking workspace.
+#[tauri::command]
+pub async fn recover_drafts(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Vec<crate::drafts::Draft>, String> {
+    let data = app.clone();
+    scoped(window, app, move |root, _| {
+        crate::drafts::load(&data, &display_path(root))
+    })
+    .await
+}
+
+/// Updates the invoking workspace's application-owned crash recovery file.
+#[tauri::command]
+pub async fn save_drafts(
+    window: WebviewWindow,
+    app: AppHandle,
+    drafts: Vec<crate::drafts::Draft>,
+) -> Result<(), String> {
+    let data = app.clone();
+    scoped(window, app, move |root, _| {
+        crate::drafts::store(&data, &display_path(root), drafts)
+    })
+    .await
 }

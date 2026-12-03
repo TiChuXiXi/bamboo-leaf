@@ -1,66 +1,437 @@
 <script setup lang="ts">
-// Present the native workspace picker, file editor, and live tool status in one desktop window.
-import { FileText, FolderOpen, GitBranch, RefreshCw } from '@lucide/vue'
-import { NAlert, NButton, NConfigProvider, NIcon, NSelect, NSpin, NSplit } from 'naive-ui'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import type { EditorView } from '@codemirror/view'
-import { readDocument } from './ipc'
-import type { DocumentInfo } from './ipc'
+// Coordinate a single project window, its lazy file tree, editor panes and recoverable layout.
+import { FileText, Folder, FolderOpen, GitBranch, PanelLeft, Search, RefreshCw, Save } from '@lucide/vue'
+import {
+  NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NSelect, NSpin, NSplit, NTree,
+} from 'naive-ui'
+import type { TreeInst, TreeOption } from 'naive-ui'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import { useDocuments } from './documents'
+import type { DocumentTab } from './documents'
+import { useFileTree } from './file-tree'
+import {
+  changeEntry, closeWorkspace, errorMessage, loadLayout, onFilesChanged, recentWorkspaces,
+  readDocument, recoverDrafts, saveDrafts, saveLayout, startWatcher, useRecent,
+} from './ipc'
+import type { FileChanges, SearchHit } from './ipc'
 import { cssTokens, naiveTokens } from './theme'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
 
+const EditorPane = defineAsyncComponent(() => import('./EditorPane.vue'))
+const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
 const ws = useWorkspace()
+const documents = useDocuments()
+const tree = useFileTree()
+const { tabs, active, second, loading, error } = documents
+const { data: nodes, limited: treeLimited, selected, expanded, generated } = tree
+const treeView = ref<TreeInst>()
 const appearance = ref<Appearance>('light')
+const sideSize = ref<number | string>('244px')
+const sidebarHidden = ref(false)
+const splitSize = ref<number | string>(0.5)
 const appearanceOptions = [
   { label: '浅色', value: 'light' }, { label: '深色', value: 'dark' }, { label: '暖色', value: 'warm' },
 ]
 const styles = computed(() => cssTokens(appearance.value))
 const naive = computed(() => naiveTokens(appearance.value))
-const activeFile = ref('')
-const editorHost = ref<HTMLElement>()
-const documentInfo = ref<Omit<DocumentInfo, 'text'> | null>(null)
-const error = ref('')
-const loadingFile = ref(false)
-const dirty = ref(false)
-let view: EditorView | undefined
-let selection = 0
+const recent = ref<string[]>([])
+const search = ref(false)
+const searchScope = ref('')
+const filter = ref('')
+const status = ref('')
+const focused = ref('')
+const primary = computed(() => documents.find(active.value))
+const secondary = computed(() => documents.find(second.value))
+const current = computed(() => documents.find(focused.value) ?? primary.value)
+const jump = ref<{ path: string; line: number; column: number; end: number; id: number }>()
+const selectedPath = computed(() => selected.value[0] ?? '')
+const selectedNode = ref<TreeOption>()
+const controls = [
+  { label: '新建文件', key: 'file' }, { label: '新建目录', key: 'directory' },
+  { label: '移动或重命名', key: 'move' }, { label: '复制文件', key: 'copy' },
+  { label: '移到回收站', key: 'delete' }, { label: '复制相对路径', key: 'path' }, { label: '在此目录搜索', key: 'search' },
+]
+const codepages = ['UTF-8', 'UTF-16LE', 'UTF-16BE', 'GBK', 'GB18030', 'Big5', 'windows-1252'].map(value => ({ label: value, value }))
+const endings = ['CRLF', 'LF', 'CR'].map(value => ({ label: value, value }))
+const propertyDialog = ref(false)
+const compareDialog = ref(false)
+const compareDisk = ref('')
+const compareLocal = ref('')
+const codec = ref<string | null>(null)
+const newline = ref<string | null>(null)
+const bom = ref(false)
+const fileDialog = ref(false)
+const fileAction = ref('')
+const fileInput = ref('')
+const confirmDialog = ref(false)
+const confirmText = ref('')
+let reply: ((answer: boolean) => void) | undefined
+let lastMoveParent = ''
+let subscriptions: UnlistenFn[] = []
+let layoutReady = false
+let layoutTimer: ReturnType<typeof setTimeout> | undefined
+let lastPersist = Promise.resolve()
+let lastRecovery = Promise.resolve()
+let recoveryTimer: ReturnType<typeof setTimeout> | undefined
+let processingBatch = false
+let batchWaiting: FileChanges | undefined
+let closing = false
+let preventPollUntil = 0
 
-/** Opens name through scoped IPC and replaces the visible editor on success. Returns when loaded. */
-async function openFile(name: string, discard = false) {
-  if (dirty.value && !discard) {
-    error.value = '当前文件有临时改动。请先放弃改动，再切换文件。'
+/** Formats disk and IPC failures for the current window. */
+function report(failure: unknown) { status.value = errorMessage(failure) }
+
+/** Reads persisted recent roots for the launcher. */
+async function loadRecent() {
+  try { recent.value = await recentWorkspaces() } catch (failure) { report(failure) }
+}
+
+/** Opens or removes a previously selected project, refreshing the current window when needed. */
+async function recentAction(root: string, remove = false) {
+  status.value = ''
+  try {
+    if (await useRecent(root, remove)) await ws.refresh()
+    if (remove) await loadRecent()
+  } catch (failure) { report(failure) }
+}
+
+/** Returns the directory portion of a relative path, including the empty project root. */
+function parent(path: string) { return path.split('/').slice(0, -1).join('/') }
+
+/** Returns the final file name for tab captions and the virtual tree. */
+function leaf(path: string) { return path.split('/').at(-1) ?? path }
+
+/** Renders the directory/file icon for an already available virtual tree option. */
+function treePrefix({ option }: { option: Record<string, unknown> }) {
+  return h(NIcon, { component: option.entryKind === 'directory' ? Folder : FileText })
+}
+
+/** Records the tree selection and opens files or another page. Links remain visible with a clear error. */
+function selectTree(keys: Array<string | number>, options: Array<TreeOption | null>) {
+  const node = options[0]
+  if (!node || typeof node.key !== 'string') return
+  if (node.entryKind === 'more') {
+    void tree.load(parent(node.key), true).catch(report)
     return
   }
-  const request = ++selection
-  loadingFile.value = true
-  error.value = ''
+  selected.value = keys.map(String)
+  selectedNode.value = node
+  if (node.entryKind === 'file') void choose(node.key)
+  if (node.entryKind === 'link') status.value = '链接或目录联接已跳过。'
+}
+
+/** Loads child entries of a tree option using its project-relative key. */
+async function expandTree(node: TreeOption) {
+  if (typeof node.key !== 'string') return
+  try { await tree.load(node.key) } catch (failure) { report(failure); throw failure }
+}
+
+/** Selects path in the primary pane without destroying the other tabs' editor state. */
+async function choose(path: string, encoding?: string) {
+  const tab = await documents.open(path, undefined, true, encoding)
+  if (tab && active.value === path) focused.value = path
+  return tab
+}
+
+/** Expands cached ancestors, selects the current document and scrolls the virtual tree to it. */
+async function locate(path: string) {
   try {
-    const [{ text, ...metadata }, { mountEditor }] = await Promise.all([readDocument(name), import('./editor')])
-    if (request !== selection) return
-    // Keep the current buffer if it changed while a different read was running.
-    if (dirty.value && !discard) {
-      error.value = '当前文件有临时改动。请先放弃改动，再切换文件。'
-      return
-    }
+    search.value = false
+    filter.value = ''
+    await tree.locate(path)
     await nextTick()
-    if (request !== selection || !editorHost.value) return
-    view?.destroy()
-    view = mountEditor(editorHost.value, text, changed => { dirty.value = changed })
-    activeFile.value = name
-    documentInfo.value = metadata
-    dirty.value = false
-  } catch (failure) {
-    if (request === selection) error.value = String(failure)
-  } finally {
-    if (request === selection) loadingFile.value = false
+    treeView.value?.scrollTo({ key: path })
+  } catch (failure) { report(failure) }
+}
+
+/** Opens a search hit and selects its UTF-16 range after restoring the correct text encoding. */
+async function showHit(hit: SearchHit, encoding?: string) {
+  const tab = await choose(hit.path, encoding)
+  if (tab && active.value === hit.path && hit.line) jump.value = {
+    path: hit.path, line: hit.line, column: hit.column ?? 0, end: hit.end ?? 0, id: (jump.value?.id ?? 0) + 1,
   }
 }
 
-onMounted(() => { void ws.refresh() })
+/** Returns the user's response to a local workbench confirmation. */
+function confirmAction(message: string): Promise<boolean> {
+  if (reply) return Promise.resolve(false)
+  confirmText.value = message
+  confirmDialog.value = true
+  return new Promise(resolve => { reply = resolve })
+}
+
+/** Completes one confirmation and closes the dialog. */
+function resolveConfirm(answer: boolean) {
+  confirmDialog.value = false
+  const done = reply
+  reply = undefined
+  done?.(answer)
+}
+
+/** Closes one editor after confirming the fate of unsaved content. */
+async function closeTab(tab: DocumentTab) {
+  if (tab.saving) return
+  if (tab.dirty && !(await confirmAction('放弃 ' + leaf(tab.path) + ' 的未保存修改？'))) return
+  documents.remove(tab)
+  if (focused.value === tab.path) focused.value = active.value
+}
+
+/** Opens or closes a secondary pane while keeping a separate editable tab in each pane. */
+function toggleSplit() {
+  if (second.value) { second.value = ''; focused.value = active.value; return }
+  const next = tabs.value.find(tab => tab.path !== active.value)
+  if (next) second.value = next.path
+}
+
+/** Opens the encoding dialog with the current disk format. */
+function openProperties() {
+  const tab = current.value
+  if (!tab) return
+  codec.value = tab.info.encoding
+  newline.value = tab.info.eol === 'mixed' || tab.info.eol === 'none' ? null : tab.info.eol
+  bom.value = tab.info.bom
+  propertyDialog.value = true
+}
+
+/** Reopens disk bytes using codec, asking before discarding a dirty tab. */
+async function reinterpret() {
+  const tab = current.value
+  if (!tab || !codec.value) return
+  if (tab.dirty && !(await confirmAction('重新解码将放弃本地修改，是否继续？'))) return
+  propertyDialog.value = false
+  await documents.reload(tab, codec.value, true)
+}
+
+/** Performs an explicit conversion and preserves the tab's content if conversion fails. */
+async function convert() {
+  const tab = current.value
+  if (!tab || !codec.value) return
+  if (await documents.save(tab, {
+    encoding: codec.value, ...(newline.value ? { eol: newline.value } : {}), bom: bom.value,
+  })) propertyDialog.value = false
+}
+
+/** Reloads an external change, or discards local edits only after a confirmation. */
+async function reloadCurrent() {
+  const tab = current.value
+  if (!tab) return
+  if (tab.dirty && !(await confirmAction('放弃本地修改并重新读取磁盘文件？'))) return
+  await documents.reload(tab, tab.readEncoding, true)
+}
+
+/** Opens a comparison of the actual disk and in-memory versions without changing either. */
+async function compareCurrent() {
+  const tab = current.value
+  if (!tab || tab.external !== 'changed') return
+  try {
+    const disk = await readDocument(tab.path, tab.readEncoding)
+    compareDisk.value = disk.text
+    compareLocal.value = tab.state.doc.toString()
+    compareDialog.value = true
+  } catch (failure) { report(failure) }
+}
+
+/** Requests a fresh disk baseline after the user explicitly confirms an overwrite. */
+async function overwrite() {
+  const tab = current.value
+  if (!tab || tab.external !== 'changed' || !(await confirmAction('覆盖磁盘版本并保留当前编辑内容？'))) return
+  await documents.overwrite(tab)
+}
+
+/** Opens the scoped file operation dialog or applies an immediate non-writing tree action. */
+async function chooseOperation(action: string) {
+  const node = selectedNode.value
+  const path = selectedPath.value
+  const folder = node?.entryKind === 'directory' ? path : parent(path)
+  if (action === 'search') { searchScope.value = folder; search.value = true; return }
+  if (action === 'path' && path) {
+    try { await navigator.clipboard.writeText(path) } catch (failure) { report(failure) }
+    return
+  }
+  if (action === 'delete') {
+    if (!path || path !== node?.key) return
+    if (tabs.value.some(tab => tab.dirty && (tab.path === path || tab.path.startsWith(path + '/')))) {
+      status.value = '先处理所选路径下的未保存文件。'
+      return
+    }
+    if (!(await confirmAction('将 ' + path + ' 移到回收站？'))) return
+    try {
+      await changeEntry(action, path)
+      await refresh({ paths: [path], rescan: false })
+    } catch (failure) { report(failure) }
+    return
+  }
+  if (['move', 'copy'].includes(action) && (!path || path !== node?.key)) return
+  if (action === 'copy' && node?.entryKind !== 'file') { status.value = '请选择要复制的普通文件。'; return }
+  lastMoveParent = path
+  fileInput.value = action === 'file' || action === 'directory' ? (folder ? folder + '/' : '')
+    : (action === 'saveAs' ? (current.value?.path ?? '') + '.copy' : path)
+  fileAction.value = action
+  fileDialog.value = true
+}
+
+/** Applies the chosen create, copy, move or save-as operation and refreshes affected paths. */
+async function applyOperation() {
+  const name = fileInput.value
+  const op = fileAction.value
+  if (!name) return
+  try {
+    if (op === 'saveAs') {
+      const tab = current.value
+      if (!tab || !await documents.save(tab, {
+        newFile: name, encoding: tab.info.encoding, bom: tab.info.bom,
+        eol: tab.info.eol === 'mixed' ? (newline.value ?? 'mixed') : tab.info.eol,
+      })) return
+    } else {
+      await changeEntry(op, op === 'file' || op === 'directory' ? name : lastMoveParent, name)
+      if (op === 'move') documents.moved(lastMoveParent, name)
+    }
+    fileDialog.value = false
+    await refresh({ paths: [name, lastMoveParent], rescan: false })
+    if (op === 'file') void choose(name)
+  } catch (failure) { report(failure) }
+}
+
+/** Serializes event-driven tree and document reconciliation with one bounded pending batch. */
+async function refresh(batch: FileChanges = { rescan: true, paths: [] }) {
+  const paths = [...new Set([...(batchWaiting?.paths ?? []), ...batch.paths])]
+  batchWaiting = { paths: paths.slice(0, 2048), rescan: batch.rescan || !!batchWaiting?.rescan || paths.length > 2048 }
+  if (processingBatch) return
+  processingBatch = true
+  try {
+    while (batchWaiting) {
+      const next = batchWaiting
+      batchWaiting = undefined
+      await documents.sync(next)
+      await tree.refresh(next)
+    }
+  } catch (failure) { report(failure) }
+  finally { processingBatch = false }
+}
+
+/** Refreshes the visible project including its live Git summary. */
+async function refreshAll() {
+  await refresh()
+  await ws.refresh()
+}
+
+/** Persists the latest bounded set of tab positions and layout without writing document content. */
+function persist() {
+  if (!layoutReady) return lastPersist
+  if (layoutTimer) clearTimeout(layoutTimer)
+  const value = {
+    appearance: appearance.value, sidebar: parseFloat(String(sideSize.value)) || 244,
+    sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
+    tabs: tabs.value.map(tab => ({
+      path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
+    })), expanded: expanded.value.slice(0, 128),
+  }
+  lastPersist = lastPersist.then(() => saveLayout(value)).catch(report)
+  return lastPersist
+}
+
+/** Serializes local recovery writes. Clearing on confirmed close prevents discarded edits from returning. */
+function recoverable(clear = false) {
+  if (!layoutReady) return lastRecovery
+  if (recoveryTimer) clearTimeout(recoveryTimer)
+  const drafts = clear ? [] : tabs.value.filter(tab => tab.dirty).map(tab => ({
+    path: tab.path, version: tab.info.version, text: tab.state.doc.toString(),
+    encoding: tab.info.encoding, bom: tab.info.bom, eol: tab.info.eol,
+  }))
+  lastRecovery = lastRecovery.then(() => saveDrafts(drafts)).catch(report)
+  return lastRecovery
+}
+
+/** Initializes one workspace once its root is bound and restores the working layout. */
+async function initialize() {
+  try { await tree.load() } catch (failure) { report(failure) }
+  try {
+    const layout = await loadLayout()
+    appearance.value = layout.appearance
+    sideSize.value = layout.sidebar + 'px'
+    sidebarHidden.value = layout.sidebarHidden
+    splitSize.value = layout.splitSize
+    for (const path of layout.expanded) {
+      try { await tree.load(path); expanded.value.push(path) } catch { /* Stale folder. */ }
+    }
+    for (const position of layout.tabs) await documents.open(position.path, position, false)
+    for (const draft of await recoverDrafts()) await documents.recover(draft)
+    const restore = documents.find(layout.active ?? '') ?? tabs.value[0]
+    active.value = restore?.path ?? ''
+    if (layout.second !== active.value) second.value = documents.find(layout.second ?? '')?.path ?? ''
+  } catch (failure) { report(failure) }
+  layoutReady = true
+  try { await startWatcher() } catch (failure) { status.value = '文件监听不可用。聚焦窗口或手动刷新可核对磁盘。' + errorMessage(failure) }
+}
+
+/** Handles the window close request, retaining open work when the user cancels. */
+async function closeWindow() {
+  if (closing) return
+  closing = true
+  try {
+    if (tabs.value.some(tab => tab.saving)) { status.value = '请等文件保存完成。'; return }
+    if (tabs.value.some(tab => tab.dirty) && !(await confirmAction('关闭窗口并放弃未保存的改动？'))) return
+    await persist()
+    await recoverable(true)
+    await closeWorkspace()
+  } catch (failure) { report(failure) }
+  finally { closing = false }
+}
+
+/** Handles project shortcuts independently of the active input component. */
+function keyboard(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.altKey) return
+  const key = event.key.toLowerCase()
+  if (key === 's' && current.value) { event.preventDefault(); void documents.save(current.value) }
+  else if (key === 'o') { event.preventDefault(); void ws.pick() }
+  else if (key === 'p' || (key === 'f' && event.shiftKey)) {
+    event.preventDefault()
+    search.value = true
+    searchScope.value = ''
+  } else if (key === 'w' && current.value) { event.preventDefault(); void closeTab(current.value) }
+}
+
+/** Reconciles open files when focus returns after a missed notification. */
+function focusedWindow() {
+  if (layoutReady && Date.now() >= preventPollUntil) {
+    preventPollUntil = Date.now() + 500
+    void refresh()
+  }
+}
+
+watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
+watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value,
+  expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
+  if (!layoutReady) return
+  if (layoutTimer) clearTimeout(layoutTimer)
+  layoutTimer = setTimeout(() => { void persist() }, 500)
+})
+watch(() => tabs.value.map(tab => [tab.path, tab.dirty, tab.state.doc]), () => {
+  if (!layoutReady || closing) return
+  if (recoveryTimer) clearTimeout(recoveryTimer)
+  recoveryTimer = setTimeout(() => { void recoverable() }, 900)
+})
+onMounted(async () => {
+  window.addEventListener('keydown', keyboard)
+  window.addEventListener('focus', focusedWindow)
+  try {
+    subscriptions = await Promise.all([
+      onFilesChanged(batch => { void refresh(batch) }),
+      getCurrentWindow().onCloseRequested(event => { event.preventDefault(); void closeWindow() }),
+    ])
+  } catch (failure) { report(failure) }
+  void loadRecent()
+  await ws.refresh()
+})
 onBeforeUnmount(() => {
-  selection++
-  view?.destroy()
+  if (layoutTimer) clearTimeout(layoutTimer)
+  if (recoveryTimer) clearTimeout(recoveryTimer)
+  subscriptions.forEach(unlisten => unlisten())
+  window.removeEventListener('keydown', keyboard)
+  window.removeEventListener('focus', focusedWindow)
 })
 </script>
 
@@ -72,48 +443,90 @@ onBeforeUnmount(() => {
           <template #icon><NIcon :component="FolderOpen" /></template>
           打开文件夹
         </NButton>
-        <NButton v-if="ws.snapshot" size="small" quaternary :loading="ws.refreshing" @click="ws.refresh()">
-          <template #icon><NIcon :component="RefreshCw" /></template>
-          刷新
-        </NButton>
-        <span v-if="ws.snapshot" class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
+        <template v-if="ws.snapshot">
+          <NButton size="small" quaternary title="切换侧栏" aria-label="切换侧栏" @click="sidebarHidden = !sidebarHidden">
+            <template #icon><NIcon :component="PanelLeft" /></template>
+          </NButton>
+          <NButton size="small" quaternary title="刷新" aria-label="刷新" @click="refreshAll">
+            <template #icon><NIcon :component="RefreshCw" /></template>
+          </NButton>
+          <NButton size="small" quaternary title="搜索项目" aria-label="搜索项目"
+            @click="search = !search; sidebarHidden = false; searchScope = ''">
+            <template #icon><NIcon :component="Search" /></template>
+          </NButton>
+          <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
+        </template>
         <NSelect v-model:value="appearance" class="appearance" size="small" aria-label="主题" :options="appearanceOptions" />
       </header>
 
-      <NAlert v-if="ws.error" type="error" class="notice">打开或刷新失败 · {{ ws.error }}</NAlert>
+      <NAlert v-if="ws.error || error || status" type="warning" closable class="notice"
+        @close="status = ''; error = ''; ws.error = ''">{{ error || status || ws.error }}</NAlert>
 
       <main v-if="ws.snapshot" class="main">
-        <NSplit default-size="232px" min="160px" max="360px" :resize-trigger-size="4">
+        <NSplit :size="sidebarHidden ? '0px' : sideSize" :disabled="sidebarHidden" min="160px" max="460px"
+          :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
           <template #1>
-            <aside class="files" aria-label="项目文件">
-              <h2>项目文件</h2>
-              <NButton
-                v-for="name in ws.snapshot.files" :key="name" :title="name"
-                :class="{ selected: name === activeFile }" class="file-button"
-                :aria-current="name === activeFile ? 'true' : undefined"
-                quaternary size="small" @click="openFile(name)"
-              >
-                <template #icon><NIcon :component="FileText" /></template>
-                <span class="file-name">{{ name }}</span>
-              </NButton>
-              <p v-if="!ws.snapshot.files.length" class="side-note">根目录没有可读文件</p>
-              <p v-if="ws.snapshot.listingLimited" class="side-note">已达到根目录列表上限</p>
+            <SearchPanel v-if="search && !sidebarHidden" :directory="searchScope" @result="showHit" />
+            <aside v-else-if="!sidebarHidden" class="files" aria-label="项目文件">
+              <div class="file-controls">
+                <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件" />
+                <NDropdown :options="controls" trigger="click" @select="chooseOperation">
+                  <NButton quaternary size="small">文件操作</NButton>
+                </NDropdown>
+              </div>
+              <NCheckbox v-model:checked="generated" size="small" @update:checked="tree.reset().catch(report)">显示生成目录</NCheckbox>
+              <NTree ref="treeView" block-line virtual-scroll :data="nodes" :pattern="filter" :render-prefix="treePrefix"
+                :expanded-keys="expanded" :selected-keys="selected" :on-load="expandTree"
+                @update:expanded-keys="(keys: Array<string | number>) => expanded = keys.map(String)"
+                @update:selected-keys="selectTree" class="project-tree" />
+              <p v-if="treeLimited" class="side-note">目录达到枚举上限</p>
             </aside>
           </template>
+
           <template #2>
             <section class="document" aria-label="文档编辑器">
-              <div class="document-bar">
-                <span class="file-name">{{ activeFile || '编辑器' }}</span>
-                <span v-if="dirty" class="dirty">临时改动 · 关闭后丢弃</span>
-                <NButton
-                  v-if="dirty" quaternary size="tiny" :disabled="loadingFile"
-                  @click="openFile(activeFile, true)"
-                >放弃改动</NButton>
-                <NSpin v-if="loadingFile" size="small" aria-label="正在读取文件" />
+              <div class="document-bar tab-bar" aria-label="打开的标签">
+                <div v-for="tab in tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
+                  <NButton quaternary size="small" :title="tab.path" @click="choose(tab.path)">
+                    {{ leaf(tab.path) }}{{ tab.dirty ? ' · 未保存' : '' }}{{ tab.external ? ' ⚠' : '' }}
+                  </NButton>
+                  <NButton quaternary size="tiny" :aria-label="'关闭 '+leaf(tab.path)" @click="closeTab(tab)">×</NButton>
+                </div>
               </div>
-              <NAlert v-if="error" type="warning" class="notice">{{ error }}</NAlert>
-              <div v-if="!activeFile" class="editor-empty">选择文件以读取内容</div>
-              <div ref="editorHost" class="editor-host" />
+              <div v-if="current" class="document-bar actions">
+                <NButton size="tiny" secondary :loading="current.saving" :disabled="current.info.preview || !!current.external"
+                  @click="documents.save(current)">
+                  <template #icon><NIcon :component="Save" /></template>保存
+                </NButton>
+                <NButton quaternary size="tiny" @click="chooseOperation('saveAs')">另存</NButton>
+                <NButton quaternary size="tiny" @click="locate(current.path)">定位</NButton>
+                <NButton quaternary size="tiny" :disabled="tabs.length < 2" @click="toggleSplit">
+                  {{ second ? '关闭分屏' : '分屏' }}
+                </NButton>
+                <NButton quaternary size="tiny" @click="current.wrapped = !current.wrapped">换行显示</NButton>
+                <NSelect v-model:value="current.languageName" size="tiny" class="language-select" aria-label="语法高亮"
+                  :options="['', '纯文本', 'Java', 'JavaScript', 'TypeScript', 'Vue', 'Rust', 'Python', 'JSON', 'XML', 'HTML', 'SQL'].map(value => ({ value, label: value || '自动高亮' }))" />
+                <NSpin v-if="loading" size="small" aria-label="正在读取文件" />
+              </div>
+              <NAlert v-if="current?.external" type="warning" class="notice">
+                {{ current.external === 'deleted' ? '磁盘文件已删除，当前缓冲仍保留。' : '磁盘内容已修改。' }}
+                <div class="actions">
+                  <NButton size="tiny" @click="reloadCurrent">重载磁盘内容</NButton>
+                  <NButton v-if="current.external === 'changed'" size="tiny" @click="compareCurrent">比较</NButton>
+                  <NButton v-if="current.external === 'changed'" size="tiny" @click="overwrite">确认覆盖</NButton>
+                </div>
+              </NAlert>
+              <div v-if="!primary" class="editor-empty">选择文件以读取内容</div>
+              <div v-else class="editors">
+                <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
+                  <template #1><EditorPane :tab="primary" :jump="jump" @update="documents.update"
+                    @focus="tab => focused = tab.path" @save="documents.save" /></template>
+                  <template #2><EditorPane :tab="secondary" :jump="jump" @update="documents.update"
+                    @focus="tab => focused = tab.path" @save="documents.save" /></template>
+                </NSplit>
+                <EditorPane v-else :tab="primary" :jump="jump" @update="documents.update"
+                  @focus="tab => focused = tab.path" @save="documents.save" />
+              </div>
             </section>
           </template>
         </NSplit>
@@ -124,7 +537,13 @@ onBeforeUnmount(() => {
         <template v-else>
           <NIcon :component="FolderOpen" size="30" />
           <h1>代码工作台</h1>
-          <p>打开本地文件夹以查看文件和 Git 状态。</p>
+          <div v-if="recent.length" class="recent" aria-label="最近项目">
+            <h2>最近项目</h2>
+            <div v-for="root in recent" :key="root" class="recent-row">
+              <NButton quaternary size="small" :title="root" @click="recentAction(root)">{{ root }}</NButton>
+              <NButton quaternary size="tiny" aria-label="移除最近项目" @click="recentAction(root, true)">×</NButton>
+            </div>
+          </div>
         </template>
       </main>
 
@@ -136,12 +555,41 @@ onBeforeUnmount(() => {
         <span v-else-if="ws.snapshot.git.kind === 'ordinaryDirectory'">普通目录</span>
         <span v-else-if="ws.snapshot.git.kind === 'unavailable'">Git 不可用</span>
         <span v-else :title="ws.snapshot.git.reason">Git 状态读取失败</span>
-        <span>{{ ws.snapshot.ripgrep || 'ripgrep 不可用' }}</span>
-        <span v-if="documentInfo" class="encoding">
-          {{ documentInfo.encoding }}{{ documentInfo.guessed ? '（检测）' : '' }}
-          {{ documentInfo.bom ? ' · BOM' : '' }} · {{ documentInfo.eol }}
-        </span>
+        <span v-if="current?.info.preview" class="dirty">大文件 · 只读预览</span>
+        <span v-else-if="current?.info.readOnly" class="dirty">只读</span>
+        <NButton v-if="current" quaternary size="tiny" class="encoding" @click="openProperties">
+          {{ current.info.encoding }}{{ current.info.guessed ? '（推测）' : '' }}
+          {{ current.info.bom ? ' · BOM' : '' }} · {{ current.info.eol }}
+        </NButton>
       </footer>
+
+      <NModal v-model:show="compareDialog" preset="card" title="磁盘版本与本地缓冲" class="compare-dialog">
+        <div class="compare-columns">
+          <NInput type="textarea" readonly :value="compareDisk" :rows="14" aria-label="磁盘版本" />
+          <NInput type="textarea" readonly :value="compareLocal" :rows="14" aria-label="本地缓冲" />
+        </div>
+      </NModal>
+      <NModal v-model:show="propertyDialog" preset="card" title="编码与换行" class="operation-dialog">
+        <div class="dialog-fields">
+          <NSelect v-model:value="codec" :options="codepages" aria-label="编码" />
+          <NSelect v-model:value="newline" clearable :options="endings" placeholder="保持原换行" aria-label="换行" />
+          <NCheckbox v-model:checked="bom">包含 BOM</NCheckbox>
+          <div class="actions">
+            <NButton @click="reinterpret">按编码重新读取</NButton>
+            <NButton type="primary" @click="convert">转换保存</NButton>
+          </div>
+        </div>
+      </NModal>
+      <NModal v-model:show="fileDialog" preset="card" title="项目内相对路径" class="operation-dialog">
+        <div class="dialog-fields">
+          <NInput v-model:value="fileInput" aria-label="项目内相对路径" @keydown.enter="applyOperation" />
+          <NButton type="primary" @click="applyOperation">确认</NButton>
+        </div>
+      </NModal>
+      <NModal :show="confirmDialog" preset="dialog" title="确认操作" :content="confirmText"
+        positive-text="确认" negative-text="取消" @positive-click="resolveConfirm(true)"
+        @negative-click="resolveConfirm(false)" @close="resolveConfirm(false)"
+        @mask-click="resolveConfirm(false)" @esc="resolveConfirm(false)" />
     </div>
   </NConfigProvider>
 </template>

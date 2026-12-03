@@ -8,6 +8,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -62,9 +63,12 @@ fn new_tool_job() -> Result<OwnedHandle, String> {
     Ok(job)
 }
 
-/// Runs the fixed tool with args in root and returns exit success plus bounded stdout/stderr.
-/// Spawns and reaps a Windows child process and its output readers.
-fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+/// Starts a fixed program in a checked working directory and returns its process and cleanup job.
+fn spawn_tool(
+    tool: &str,
+    root: &Path,
+    args: &[&str],
+) -> Result<(std::process::Child, OwnedHandle), String> {
     // The inherited Git locator variables can redirect a scoped command outside its workspace.
     // Resolve a real executable before assigning the working directory. Relative PATH entries
     // must never turn a repository file into a tool candidate.
@@ -106,6 +110,12 @@ fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>
         let _ = child.wait();
         return Err("tool_job_assignment_failed".into());
     }
+    Ok((child, job))
+}
+
+/// Runs a fixed probe and returns bounded stdout and stderr. Reaps the process and reader threads.
+fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    let (mut child, job) = spawn_tool(tool, root, args)?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let output = thread::spawn(move || {
@@ -148,6 +158,87 @@ fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>
         return Err("tool_output_limit".into());
     }
     Ok((status.success(), stdout, stderr))
+}
+
+/// Streams ripgrep JSON lines in root to the consumer. Returns true when the consumer limit
+/// or byte budget is reached. Cancels and reaps the job when the request closes or times out.
+pub fn stream_rg(
+    root: &Path,
+    args: &[&str],
+    cancelled: &AtomicBool,
+    mut consume: impl FnMut(&[u8]) -> bool,
+) -> Result<bool, String> {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    let (mut child, job) = spawn_tool("rg", root, args)?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (send, receive) = sync_channel(16);
+    let reader = thread::spawn(move || -> Result<bool, String> {
+        let mut input = BufReader::new(stdout.take(16 * 1024 * 1024 + 1));
+        let mut total = 0;
+        loop {
+            let mut line = Vec::new();
+            let read = input
+                .read_until(b'\n', &mut line)
+                .map_err(|e| e.to_string())?;
+            if read == 0 {
+                return Ok(false);
+            }
+            total += read;
+            if total > 16 * 1024 * 1024 {
+                return Ok(true);
+            }
+            if send.send(line).is_err() {
+                return Ok(false);
+            }
+        }
+    });
+    let diagnostics = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = stderr.take(8192).read_to_end(&mut data);
+        data
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        if cancelled.load(Ordering::Relaxed) {
+            break Err("search_cancelled".into());
+        }
+        if Instant::now() >= deadline {
+            break Err("search_timeout".into());
+        }
+        match receive.recv_timeout(Duration::from_millis(40)) {
+            Ok(line) if !consume(&line) => break Ok(true),
+            Ok(_) | Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => {
+                match child.try_wait() {
+                    Ok(Some(status)) if matches!(status.code(), Some(0 | 1)) => break Ok(false),
+                    Ok(Some(_)) => break Err("ripgrep_failed".into()),
+                    Ok(None) => {
+                        // stdout can close before ripgrep exits; keep cancellation and deadline active.
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(e) => break Err(format!("tool_wait_failed: {e}")),
+                }
+            }
+        }
+    };
+    if child.try_wait().ok().flatten().is_none() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    drop(receive);
+    drop(job);
+    let capped = reader.join().map_err(|_| "tool_reader_failed")??;
+    let stderr = diagnostics.join().map_err(|_| "tool_reader_failed")?;
+    match result {
+        _ if capped => Ok(true),
+        Err(error) if error == "ripgrep_failed" => Err(format!(
+            "ripgrep_failed: {}",
+            String::from_utf8_lossy(&stderr).trim()
+        )),
+        other => other,
+    }
 }
 
 /// Reads porcelain v1 -z bytes and counts independent index/worktree/untracked entries.

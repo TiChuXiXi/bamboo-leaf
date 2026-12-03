@@ -14,10 +14,9 @@ tauri-plugin-dialog = "=2.9.0"
 serde = { version = "1", features = ["derive"] }
 encoding_rs = "=0.8.44"
 chardetng = "=1.0.0"
-# The watcher integration begins in M1. Keep its resolved version in the project lock.
-notify = { version = "=9.0.0", optional = true }
-tokio = { version = "1", features = ["sync"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
-
-[dev-dependencies]
+notify = "=9.0.0"
+serde_json = "1"
+sha2 = "0.11"
 tempfile = "3"
+tokio = { version = "1", features = ["sync"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell"] }

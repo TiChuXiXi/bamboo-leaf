@@ -7,7 +7,7 @@ Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代
 最终目的是**打造一个面向个人 AI 辅助开发工作流、低资源占用、可高度定制的 Windows 本地代码工作台，使用户无需再为了阅读编辑代码、审阅变更和管理 Git 版本而打开重型 IDEA**。重点是本地 NTFS 和常见 Windows 路径；网络盘可明确降级，不作为 V1.0 强制性能场景。既能服务 Java/Spring Boot、Vue 等代码项目和多仓库父目录，也能打开无 Git 的目录。依据：[设计 §1](docs/design/CODE_WORKSPACE_DESIGN.md#1-项目背景价值与最终目标)、[§2](docs/design/CODE_WORKSPACE_DESIGN.md#2-产品边界原则与优先级)、[§13](docs/design/CODE_WORKSPACE_DESIGN.md#13-最终目的)。
 
 - **已确认的设计：** 产品规划、总体架构、16 个模块的详细设计、技术选型、分阶段计划和验收标准均以 V1.0 设计为基线。
-- **实际开发：** M0 于 2026-12-03 开始。仓库已有 Windows 工程、项目本地工具安装入口、前端与 Rust 依赖锁文件、桌面验证脚本。查看[启动与构建](README.md)、[任务索引](.project-memory/tasks/index.md)及 [M0 进度](.project-memory/tasks/M0/progress.md)。
+- **实际开发：** M0 已提交为 `951edb8`，M1 基础工作台已通过。仓库已有 Windows 工程、本地工具、依赖锁文件、桌面验证及项目采样脚本。查看[启动与构建](README.md)、[任务索引](.project-memory/tasks/index.md)及 [M0 进度](.project-memory/tasks/M0/progress.md)。
 
 ## 领域语言
 
@@ -46,6 +46,8 @@ Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代
 - **M0 实现入口。** [Vue 启动](src/main.ts)、[界面](src/App.vue)、[工作区状态](src/workspace-store.ts)、[类型化 IPC](src/ipc.ts)、[Rust 启动](src-tauri/src/main.rs)、[窗口与路径作用域](src-tauri/src/workspace.rs)、[CLI 探测](src-tauri/src/local_tools.rs)、[编码](src-tauri/src/encoding.rs)、[主题](src/theme.ts)与 [CodeMirror](src/editor.ts)。
 
 出处：[设计 §4](docs/design/CODE_WORKSPACE_DESIGN.md#4-总体架构与工程结构)、[§7](docs/design/CODE_WORKSPACE_DESIGN.md#7-本地数据接口与状态模型)、[§8](docs/design/CODE_WORKSPACE_DESIGN.md#8-性能稳定性与数据安全)；具体安全和主题约束见[跨任务决定](.project-memory/memory.md)。
+
+- **M1 实现入口。** [文件树](src/file-tree.ts)、[标签文档控制](src/documents.ts)、[分屏视图](src/EditorPane.vue)、[搜索界面](src/SearchPanel.vue)、[原生目录与保存](src-tauri/src/files.rs)、[监听](src-tauri/src/watch.rs)、[搜索服务](src-tauri/src/search.rs)、[布局](src-tauri/src/settings.rs)、[草稿恢复](src-tauri/src/drafts.rs)与 [M1 验收](docs/acceptance/M1.md)。
 
 ## 模块索引
 

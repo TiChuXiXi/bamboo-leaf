@@ -16,12 +16,15 @@
   },
   "dependencies": {
     "@codemirror/commands": "6.11.2",
+    "@codemirror/language": "6.12.4",
+    "@codemirror/language-data": "6.5.2",
     "@codemirror/merge": "6.13.0",
+    "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
+    "@lucide/vue": "1.87.0",
     "@tauri-apps/api": "2.13.0",
     "codemirror": "6.0.2",
-    "@lucide/vue": "1.87.0",
     "naive-ui": "2.45.3",
     "pinia": "4.1.0",
     "vue": "3.5.47"

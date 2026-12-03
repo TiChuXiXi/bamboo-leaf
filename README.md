@@ -1,6 +1,6 @@
 # 代码工作台
 
-面向 Windows 10/11 的本地代码与 Git 工作台。M0 工程集成已通过。[M0 交付报告](docs/acceptance/M0.md) · [V1.0 设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
+面向 Windows 10/11 的本地代码与 Git 工作台。M0 工程集成和 M1 基础工作台均已通过。[M1 交付报告](docs/acceptance/M1.md) · [V1.0 设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
 
 ## 搭建开发环境
 
@@ -24,8 +24,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 | 生成 NSIS 安装包 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 bundle` |
 | 在 Windows 临时目录生成隔离测试样本 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/new-m0-fixtures.ps1` |
 | 在交互式桌面验证原生目录选择与多窗口 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-m0-desktop.ps1` |
+| 在交互式桌面复验 M1 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m1-desktop.mjs` |
 | 在交互式桌面采集 release 资源 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure-m0.ps1` |
 
-release 产物路径为 `runtime/cargo-target/release/code-workspace.exe`，资源采集结果写入 `runtime/m0-baseline.json`。M0 窗口可打开普通目录或真实 Git 仓库，列出根目录文件和 Git 状态。编辑变更保存在当前窗口的临时缓冲区，关闭即丢弃。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
+release 产物路径为 `runtime/cargo-target/release/code-workspace.exe`，资源采集结果写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
 
 [协作规范](AGENTS.md) · [任务索引](.project-memory/tasks/index.md)

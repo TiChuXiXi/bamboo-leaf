@@ -13,20 +13,22 @@ pub struct Document {
     pub guessed: bool,
 }
 
-/// Decodes bytes into a text document and metadata. Returns an error for unsupported binary
-/// content or invalid Unicode. Does not mutate the original bytes.
-pub fn decode(bytes: &[u8]) -> Result<Document, String> {
+/// Decodes bytes using BOM, the requested label, or detection in that order.
+/// Returns text and disk metadata or an encoding error. Does not modify source bytes.
+pub fn decode_with(bytes: &[u8], requested: Option<&str>) -> Result<Document, String> {
     let (encoding, bom_len, guessed) = if let Some((encoding, count)) = Encoding::for_bom(bytes) {
         (encoding, count, false)
+    } else if let Some(label) = requested {
+        (encoding_for(label)?, 0, false)
     } else if std::str::from_utf8(bytes).is_ok() {
         (UTF_8, 0, false)
     } else {
         let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
         detector.feed(bytes, true);
-        // M0 only guesses the legacy Chinese encodings. Unknown encodings require an explicit
-        // choice in M1 instead of treating arbitrary bytes as editable text.
+        // Restrict automatic legacy detection to the primary Chinese encodings. Other
+        // encodings remain available through explicit reinterpretation.
         let encoding = detector.guess(Some(b"cn"), Utf8Detection::Deny);
-        if encoding != GBK && encoding != GB18030 {
+        if encoding != GBK && encoding != GB18030 && encoding != encoding_rs::BIG5 {
             return Err("unsupported_encoding".into());
         }
         (encoding, 0, true)
@@ -72,6 +74,53 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
         eol,
         guessed,
     })
+}
+
+/// Resolves a supported encoding label. Returns an error for unknown labels and performs no I/O.
+fn encoding_for(label: &str) -> Result<&'static Encoding, String> {
+    Encoding::for_label(label.as_bytes())
+        .filter(|encoding| *encoding != encoding_rs::REPLACEMENT)
+        .ok_or_else(|| "unsupported_encoding".into())
+}
+
+/// Strictly decodes bytes with the default detection rules. Does not modify the source bytes.
+#[cfg(test)]
+fn decode(bytes: &[u8]) -> Result<Document, String> {
+    decode_with(bytes, None)
+}
+
+/// Encodes text using the selected disk format. Returns bytes and rejects any lossy conversion.
+/// The caller applies newline policy before encoding. Does not access files.
+pub fn encode(text: &str, label: &str, bom: bool) -> Result<Vec<u8>, String> {
+    let encoding = encoding_for(label)?;
+    let mut bytes = if bom {
+        match encoding {
+            value if value == UTF_8 => vec![0xef, 0xbb, 0xbf],
+            value if value == UTF_16LE => vec![0xff, 0xfe],
+            value if value == UTF_16BE => vec![0xfe, 0xff],
+            _ => return Err("bom_not_supported".into()),
+        }
+    } else {
+        Vec::new()
+    };
+    if encoding == UTF_16LE || encoding == UTF_16BE {
+        // encoding_rs maps UTF-16 output to UTF-8. Write UTF-16 code units explicitly.
+        for unit in text.encode_utf16() {
+            let ordered = if encoding == UTF_16LE {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            bytes.extend(ordered);
+        }
+    } else {
+        let (encoded, _, errors) = encoding.encode(text);
+        if errors {
+            return Err("unrepresentable_characters".into());
+        }
+        bytes.extend_from_slice(&encoded);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
