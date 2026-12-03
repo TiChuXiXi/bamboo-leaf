@@ -451,6 +451,19 @@ pub fn git_status(root: &Path) -> GitStatus {
     result.unwrap_or_else(|reason| GitStatus::Failed { reason })
 }
 
+/// Returns the system Git version from the workbench's real executable discovery.
+pub fn git_version(root: &Path) -> Option<String> {
+    let (success, output, _) = run("git", root, &["--version"]).ok()?;
+    if !success {
+        return None;
+    }
+    std::str::from_utf8(&output)
+        .ok()?
+        .lines()
+        .next()
+        .map(str::to_owned)
+}
+
 /// Returns the first line of ripgrep's actual version output for root, or None on failure.
 /// Starts a bounded process and leaves the project files unchanged.
 pub fn ripgrep_version(root: &Path) -> Option<String> {

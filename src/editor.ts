@@ -1,20 +1,34 @@
 // Build CodeMirror states for tabs and load the selected language only on demand.
 import { basicSetup } from 'codemirror'
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
-import { LanguageDescription } from '@codemirror/language'
+import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
 import { EditorView, keymap } from '@codemirror/view'
 import { gotoLine, openSearchPanel } from '@codemirror/search'
 import type { DocumentInfo, TabPosition } from './ipc'
 
 const editorTheme = EditorView.theme({
   '&': { backgroundColor: 'var(--editor)', color: 'var(--text)', height: '100%' },
-  '.cm-scroller': { fontFamily: 'var(--mono)' },
+  '.cm-scroller': { fontFamily: 'var(--mono)', fontSize: 'var(--editor-font-size)', lineHeight: 'var(--editor-line-height)' },
   '.cm-gutters, .cm-panels': {
-    backgroundColor: 'var(--panel)', color: 'var(--muted)', borderColor: 'var(--border)',
+    backgroundColor: 'var(--panel)', color: 'var(--syntax-gutter, var(--muted))', borderColor: 'var(--border)',
   },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--selected)' },
-  '.cm-cursor': { borderLeftColor: 'var(--text)' },
+  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--syntax-line, var(--selected))' },
+  '& .cm-selectionBackground, &.cm-focused .cm-selectionBackground, & ::selection': { backgroundColor: 'var(--syntax-selection)' },
+  '.cm-cursor': { borderLeftColor: 'var(--syntax-caret, var(--text))' },
+  '.cm-searchMatch': { outline: '1px solid var(--syntax-search, var(--warning))' },
+  '.cm-indentGuide': { borderColor: 'var(--syntax-indent, var(--border))' },
 })
+
+// Highlight classes read inherited CSS variables so color changes never recreate a document.
+const semanticHighlight = syntaxHighlighting(HighlightStyle.define([
+  { tag: [tags.keyword, tags.modifier], color: 'var(--syntax-keyword)' },
+  { tag: tags.comment, color: 'var(--syntax-comment)' },
+  { tag: [tags.string, tags.regexp], color: 'var(--syntax-string)' },
+  { tag: [tags.number, tags.bool, tags.atom], color: 'var(--syntax-number)' },
+  { tag: [tags.typeName, tags.className], color: 'var(--syntax-type)' },
+  { tag: tags.function(tags.variableName), color: 'var(--syntax-function)' },
+]))
 
 /** Creates a reusable state and returns the compartments that can receive theme-independent options. */
 export function createEditor(document: DocumentInfo, position?: TabPosition) {
@@ -26,7 +40,7 @@ export function createEditor(document: DocumentInfo, position?: TabPosition) {
     doc,
     selection: EditorSelection.single(Math.min(position?.anchor ?? 0, doc.length), Math.min(position?.head ?? 0, doc.length)),
     extensions: [
-      minimal ? [] : basicSetup, editorTheme, language.of([]), wrap.of([]),
+      minimal ? [] : [basicSetup, semanticHighlight], editorTheme, language.of([]), wrap.of([]),
       EditorState.readOnly.of(document.readOnly),
       EditorView.editable.of(!document.readOnly),
     ],

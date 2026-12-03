@@ -56,9 +56,9 @@ pub struct Row {
     pub untracked: bool,
     pub ignored: bool,
     #[serde(skip)]
-    head_oid: String,
+    pub(crate) head_oid: String,
     #[serde(skip)]
-    index_oid: String,
+    pub(crate) index_oid: String,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -133,7 +133,7 @@ pub struct Action {
 pub struct Outcome {
     committed: Option<String>,
     pushed: bool,
-    push_error: Option<String>,
+    pub(crate) push_error: Option<String>,
 }
 
 /// Converts Git command failures to diagnostics without exposing remote URLs or credentials.

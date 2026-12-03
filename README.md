@@ -1,6 +1,6 @@
 # 代码工作台
 
-面向 Windows 10/11 的本地代码与 Git 工作台。M4 提供 Stash、分支标签与远程管理、高级 Git 操作、三方冲突解决和按差异块暂存。[M4 交付报告](docs/acceptance/M4.md) · [V1.0 设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
+面向 Windows 10/11 的本地代码与 Git 工作台。M5 提供基于 Git 范围的逐文件审阅、可保存的主题和安全文件预览。[M5 交付报告](docs/acceptance/M5.md) · [V1.0 设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
 
 ## 搭建开发环境
 
@@ -28,6 +28,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 | 在交互式桌面复验 M2 Git 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m2-desktop.mjs` |
 | 在交互式桌面复验 M3 历史与行归因（含 20,050 个提交） | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m3-desktop.mjs` |
 | 在交互式桌面复验 M4 冲突、高级 Git、远程及按块暂存 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m4-desktop.mjs` |
+| 在交互式桌面复验 M5 审阅、主题及文件预览 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m5-desktop.mjs` |
 | 在交互式桌面采集 release 资源 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure-m0.ps1` |
 
 release 产物路径为 `runtime/cargo-target/release/code-workspace.exe`，资源采集结果写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)

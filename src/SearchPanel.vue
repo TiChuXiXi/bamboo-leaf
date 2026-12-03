@@ -5,11 +5,12 @@ import { onBeforeUnmount, ref } from 'vue'
 import { cancelSearch, errorMessage, searchWorkspace } from './ipc'
 import type { SearchHit } from './ipc'
 
-const props = defineProps<{ directory: string }>()
+const props = defineProps<{ directory: string; defaultGlob?: string }>()
 const emit = defineEmits<{ result: [hit: SearchHit, encoding?: string] }>()
 const mode = ref<'name' | 'text'>('text')
 const text = ref('')
-const glob = ref('')
+// Seed the filter from settings while allowing the user to edit this search independently.
+const glob = ref(props.defaultGlob ?? '')
 const encoding = ref<string | null>(null)
 const regex = ref(false)
 const sensitive = ref(false)

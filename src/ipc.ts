@@ -46,6 +46,10 @@ export interface Layout {
   sidebarHidden: boolean
   splitSize: number
   gitRepo?: string | null
+  // Optional appearance and navigation data preserve compatibility with earlier layouts.
+  themeId?: string | null
+  bookmarks?: string[]
+  recentFiles?: string[]
   second: string | null
   active: string | null
   tabs: TabPosition[]

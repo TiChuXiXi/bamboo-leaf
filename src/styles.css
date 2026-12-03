@@ -173,3 +173,61 @@ button { font: inherit; }
 @media (max-width: 740px) {
   .git-advanced-grid, .conflict-sides { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Keep decorative layers behind the workbench and editor without dimming interactive controls. */
+.workbench { position: relative; isolation: isolate; height: calc(100dvh / var(--ui-scale, 1)); zoom: var(--ui-scale, 1); }
+.document { position: relative; isolation: isolate; }
+.wallpaper-layer, .wallpaper-layer > div { position: absolute; inset: 0; pointer-events: none; }
+.wallpaper-layer { z-index: -1; overflow: hidden; }
+.document-wallpaper .cm-editor { background-color: var(--region-surface, transparent); }
+.toolbar, .document-bar, .status, .git-panel, .git-history, .history-details {
+  background-color: var(--region-surface, transparent);
+  font-family: var(--font);
+  font-size: var(--region-font-size, inherit);
+}
+.toolbar { height: var(--region-height, 46px); }
+.document-bar { height: var(--region-height, 36px); }
+.document-bar.actions { min-height: var(--region-height, 36px); }
+.status { min-height: var(--region-height, 28px); }
+.files { font-family: var(--font); font-size: var(--region-font-size, inherit); }
+.git-panel, .git-history { background-color: var(--region-surface, var(--panel)); }
+.history-details { background-color: var(--region-surface, var(--editor)); }
+.main > .n-split > .n-split__resize-trigger-wrapper .n-split__resize-trigger { background: var(--border); }
+
+/* Bound local previews and review controls to the existing scroll areas. */
+.project-preview { flex: 1; display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
+.project-preview > .document-bar > strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-preview > .document-bar > span, .project-preview > .document-bar > button { flex: none; }
+.preview-markdown, .preview-image { min-height: 0; overflow: auto; }
+.preview-markdown { padding: 12px clamp(16px, 4vw, 56px) 24px; overflow-wrap: anywhere; line-height: 1.6; }
+.preview-markdown pre { overflow: auto; padding: 12px; background: var(--panel); }
+.preview-markdown table { border-collapse: collapse; }
+.preview-markdown th, .preview-markdown td { border: 1px solid var(--border); padding: 4px 8px; }
+.preview-image { display: grid; flex: 1; place-items: center; padding: 12px; }
+.preview-image img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.review-panel .side-note { margin: 0; font-size: 12px; }
+.review-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.review-range > :nth-child(n + 3) { grid-column: 1 / -1; }
+.review-row.review-selected { background: var(--selected); }
+.review-row[data-review-state="reviewed"] .git-kind { color: var(--success); }
+.review-row[data-review-state="changed"] .git-kind { color: var(--warning); }
+.review-list { min-height: 0; }
+.review-actions { border-top: 1px solid var(--border); border-bottom: 0; }
+
+/* Settings use the active overlay tokens and remain scrollable at smaller window sizes. */
+.appearance-dialog { width: min(840px, 94vw); max-height: 90vh; }
+.appearance-dialog > .n-card__content { overflow: auto; }
+.appearance-fields {
+  display: grid;
+  grid-template-columns: minmax(106px, 0.7fr) minmax(128px, 1.3fr);
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 0;
+}
+.appearance-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.appearance-options, .diagnostic-lines { display: grid; gap: 8px; margin: 10px 0; }
+.appearance-footer { justify-content: flex-end; margin-top: 12px; }
+.diagnostic-event { border-top: 1px solid var(--border); padding-block: 5px; }
+@media (max-width: 760px) {
+  .appearance-columns { grid-template-columns: minmax(0, 1fr); }
+}

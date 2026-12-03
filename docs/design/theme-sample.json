@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "paper-workbench",
+  "name": "纸面工作台",
+  "base": "warm",
+  "tokens": {
+    "accent": "#5276A8",
+    "diffAdded": "#DCE7CB",
+    "diffRemoved": "#F4DCD5"
+  },
+  "regions": {
+    "files": {
+      "background": "#EEE7D8",
+      "opacity": 0.88,
+      "height": 24
+    },
+    "editor": {
+      "background": "#FFF8E9",
+      "opacity": 0.92
+    },
+    "tabs": {
+      "height": 32
+    },
+    "status": {
+      "height": 26
+    }
+  },
+  "wallpaper": null,
+  "editorWallpaper": null,
+  "editor": {
+    "fontFamily": "Cascadia Mono",
+    "fontSize": 14,
+    "lineHeight": 1.6,
+    "scheme": "warm",
+    "colors": {
+      "comment": "#5D624C",
+      "keyword": "#67427F"
+    }
+  },
+  "density": "compact",
+  "uiScale": 1,
+  "fontFamily": "Segoe UI"
+}

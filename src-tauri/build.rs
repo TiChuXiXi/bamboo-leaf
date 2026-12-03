@@ -29,6 +29,17 @@ fn main() {
             "git_action",
             "git_cancel",
             "git_track",
+            "appearance_state",
+            "appearance_update",
+            "appearance_pick_image",
+            "appearance_image",
+            "appearance_import",
+            "appearance_export",
+            "preview_raster",
+            "preview_markdown",
+            "git_review",
+            "workbench_diagnostics",
+            "workbench_cancel",
         ]),
     ))
     .expect("failed to generate Tauri build metadata");

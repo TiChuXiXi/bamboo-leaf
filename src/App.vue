@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // Coordinate a single project window, its lazy file tree, editor panes and recoverable layout.
-import { FileText, Folder, FolderOpen, GitBranch, History, PanelLeft, Search, RefreshCw, Save } from '@lucide/vue'
+import { FileText, Folder, FolderOpen, GitBranch, History, PanelLeft, Search, RefreshCw, Save, Settings, ListChecks } from '@lucide/vue'
 import {
   NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NPopover, NSelect, NSpin, NSplit, NTree,
 } from 'naive-ui'
 import type { TreeInst, TreeOption } from 'naive-ui'
-import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { useDocuments } from './documents'
@@ -16,11 +16,13 @@ import {
   readDocument, recoverDrafts, saveDrafts, saveLayout, startWatcher, useRecent,
 } from './ipc'
 import type { FileChanges, SearchHit } from './ipc'
-import { cssTokens, naiveTokens } from './theme'
+import { cssTokens, naiveTokens, regionTokens, resolveTheme } from './theme'
+import { emptyBook, readAppearance } from './appearance-client'
+import type { AppearanceView, Theme } from './appearance-client'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
 import { useGitWorkspace } from './git-workspace'
-import type { DiffTarget, Repository } from './git-workspace'
+import type { Comparison, DiffTarget, Repository } from './git-workspace'
 import type { FileHistoryTarget, RevisionDiff } from './git-history'
 import { useBlame } from './blame'
 
@@ -32,7 +34,17 @@ const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
 const GitAdvanced = defineAsyncComponent(() => import('./GitAdvanced.vue'))
 const GitConflict = defineAsyncComponent(() => import('./GitConflict.vue'))
 const BlameDialog = defineAsyncComponent(() => import('./BlameDialog.vue'))
+const GitReview = defineAsyncComponent(() => import('./GitReview.vue'))
+const AppearanceSettings = defineAsyncComponent(() => import('./AppearanceSettings.vue'))
+const ProjectPreview = defineAsyncComponent(() => import('./ProjectPreview.vue'))
+const WallpaperLayer = defineAsyncComponent(() => import('./WallpaperLayer.vue'))
 const git = useGitWorkspace()
+const reviewVisible = ref(false)
+const reviewGeneration = ref(0)
+const reviewComparison = shallowRef<{ path: string; data: Comparison }>()
+const reviewPanel = ref<{ step: (direction: number) => void; mark: () => Promise<void> }>()
+const filePreview = shallowRef<{ path: string; kind: 'image' | 'markdown' }>()
+const previewGeneration = ref(0)
 const gitVisible = ref(false)
 const diffTarget = ref<DiffTarget>()
 const revisionTarget = ref<RevisionDiff>()
@@ -65,14 +77,40 @@ const { tabs, active, second, loading, error } = documents
 const { data: nodes, limited: treeLimited, selected, expanded, generated } = tree
 const treeView = ref<TreeInst>()
 const appearance = ref<Appearance>('light')
+const appearanceView = shallowRef<AppearanceView>({ book: emptyBook(), revision: '', warning: null })
+const themeId = ref<string | null>(null)
+const settingsOpen = ref(false)
+const previewChoice = shallowRef<{ selection: string; draft?: Theme }>()
+const scheme = window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(scheme.matches)
+const bookmarks = ref<string[]>([])
+const recentFiles = ref<string[]>([])
 const sideSize = ref<number | string>('244px')
 const sidebarHidden = ref(false)
 const splitSize = ref<number | string>(0.5)
 const appearanceOptions = [
   { label: '浅色', value: 'light' }, { label: '深色', value: 'dark' }, { label: '暖色', value: 'warm' },
 ]
-const styles = computed(() => cssTokens(appearance.value))
-const naive = computed(() => naiveTokens(appearance.value))
+const behavior = computed(() => appearanceView.value.book.behavior)
+const selectedTheme = computed(() => themeId.value ?? behavior.value.defaultTheme ?? appearance.value)
+const activeTheme = computed(() => resolveTheme(
+  previewChoice.value?.selection ?? selectedTheme.value, appearanceView.value.book.themes, systemDark.value, previewChoice.value?.draft,
+))
+const quickTheme = computed(() => appearanceOptions.some(item => item.value === selectedTheme.value) ? selectedTheme.value : null)
+const styles = computed(() => cssTokens(activeTheme.value))
+const naive = computed(() => naiveTokens(activeTheme.value))
+const regions = computed(() => ({
+  title: regionTokens(activeTheme.value, 'title'), tools: regionTokens(activeTheme.value, 'tools'),
+  files: regionTokens(activeTheme.value, 'files'), editor: regionTokens(activeTheme.value, 'editor'),
+  tabs: regionTokens(activeTheme.value, 'tabs'), git: regionTokens(activeTheme.value, 'git'),
+  history: regionTokens(activeTheme.value, 'history'), details: regionTokens(activeTheme.value, 'details'),
+  status: regionTokens(activeTheme.value, 'status'), divider: regionTokens(activeTheme.value, 'divider'),
+  overlay: regionTokens(activeTheme.value, 'overlay'),
+}))
+const navigation = computed(() => [
+  { type: 'group' as const, label: '书签', key: 'bookmarks', children: bookmarks.value.map(path => ({ label: path, key: 'bookmark:' + path })) },
+  { type: 'group' as const, label: '最近文件', key: 'recent', children: recentFiles.value.map(path => ({ label: path, key: 'recent:' + path })) },
+].filter(entry => entry.children.length))
 const recent = ref<string[]>([])
 const search = ref(false)
 const searchScope = ref('')
@@ -82,6 +120,10 @@ const focused = ref('')
 const primary = computed(() => documents.find(active.value))
 const secondary = computed(() => documents.find(second.value))
 const current = computed(() => documents.find(focused.value) ?? primary.value)
+const markdownSource = computed(() => {
+  const preview = filePreview.value
+  return preview?.kind === 'markdown' ? documents.find(preview.path)?.state.doc.toString() : undefined
+})
 const currentLine = computed(() => {
   const state = current.value?.state
   return state ? state.doc.lineAt(state.selection.main.head).number : 1
@@ -145,6 +187,91 @@ let processingBatch = false
 let batchWaiting: FileChanges | undefined
 let closing = false
 let preventPollUntil = 0
+
+/** Opens preferences after reading the current library revision and reports a native failure. */
+async function openSettings() {
+  try {
+    await reloadAppearance()
+    settingsOpen.value = true
+  } catch (failure) { report(failure) }
+}
+
+/** Refreshes the current library on native change notifications. */
+async function reloadAppearance() {
+  appearanceView.value = await readAppearance()
+}
+
+/** Updates the system theme preference using the browser's native media event. */
+function systemThemeChanged(event: MediaQueryListEvent) { systemDark.value = event.matches }
+
+/** Sets a built-in theme override for this project and updates the legacy selector. */
+function setQuickTheme(value: Appearance) {
+  appearance.value = value
+  themeId.value = value
+}
+
+/** Saves the selected scope after a native settings update and dismisses the preview. */
+function applySettings(view: AppearanceView, selection: string | null) {
+  appearanceView.value = view
+  themeId.value = selection
+  if (!selection && !behavior.value.defaultTheme) appearance.value = 'light'
+  closeSettings()
+}
+
+/** Dismisses the settings draft, allowing the saved selection to become active. */
+function closeSettings() {
+  settingsOpen.value = false
+  previewChoice.value = undefined
+}
+
+/** Stores the pending selection or editable draft for the current window only. */
+function previewTheme(selection: string, draft?: Theme) {
+  previewChoice.value = { selection, draft }
+}
+
+/** Records a successful file selection in this project's bounded recent list. */
+function rememberFile(path: string) {
+  recentFiles.value = [path, ...recentFiles.value.filter(existing => existing !== path)].slice(0, 32)
+}
+
+/** Toggles the active file's project bookmark without changing the file. */
+function toggleBookmark(path: string) {
+  bookmarks.value = bookmarks.value.includes(path)
+    ? bookmarks.value.filter(existing => existing !== path) : [path, ...bookmarks.value].slice(0, 60)
+}
+
+/** Switches the sidebar to review or restores the regular file tree when already active. */
+function toggleReview() {
+  const show = !reviewVisible.value
+  if (!show) { closeReview(); return }
+  if (gitRepo.value === null) return
+  closeDiff()
+  filePreview.value = undefined
+  search.value = false
+  gitVisible.value = false
+  sidebarHidden.value = false
+  reviewVisible.value = true
+}
+
+/** Clears the review panel and any comparison it opened. */
+function closeReview() {
+  reviewVisible.value = false
+  reviewComparison.value = undefined
+}
+
+/** Displays a verified comparison supplied by the active review file. */
+function showReviewDiff(path: string, data: Comparison) {
+  closeDiff()
+  filePreview.value = undefined
+  reviewComparison.value = { path, data }
+}
+
+/** Opens the read-only preview while leaving the editor's state available. */
+function openPreview(path: string, kind: 'image' | 'markdown') {
+  closeDiff()
+  filePreview.value = { path, kind }
+  rememberFile(path)
+}
 
 /** Formats disk and IPC failures for the current window. */
 function report(failure: unknown) { status.value = errorMessage(failure) }
@@ -244,6 +371,8 @@ function openStashDiff(revision: RevisionDiff) {
 
 /** Opens historical data in the central pane while preserving all live editor tabs. */
 function showRevision(revision: RevisionDiff) {
+  closeDiff()
+  filePreview.value = undefined
   revisionTarget.value = revision
   diffTarget.value = { path: revision.path ?? revision.oldPath ?? '', mode: 'index' }
 }
@@ -252,6 +381,7 @@ function showRevision(revision: RevisionDiff) {
 function closeDiff() {
   diffTarget.value = undefined
   revisionTarget.value = undefined
+  reviewComparison.value = undefined
 }
 
 /** Opens or collapses the bottom history panel for the current Git repository. */
@@ -269,6 +399,8 @@ function treeSuffix({ option }: { option: Record<string, unknown> }) {
 
 /** Opens Git comparisons without changing any of the existing editor tabs. */
 function showDiff(target: DiffTarget) {
+  closeReview()
+  filePreview.value = undefined
   revisionTarget.value = undefined
   diffTarget.value = target
   gitVisible.value = true
@@ -310,8 +442,16 @@ async function expandTree(node: TreeOption) {
 /** Selects path in the primary pane without destroying the other tabs' editor state. */
 async function choose(path: string, encoding?: string) {
   closeDiff()
-  const tab = await documents.open(path, undefined, true, encoding)
-  if (tab && active.value === path) focused.value = path
+  if (!encoding && behavior.value.previewImages && /\.(png|jpe?g|webp)$/i.test(path)) {
+    openPreview(path, 'image')
+    return
+  }
+  filePreview.value = undefined
+  const tab = await documents.open(path, undefined, true, encoding ?? behavior.value.defaultEncoding ?? undefined)
+  if (tab && active.value === path) {
+    focused.value = path
+    rememberFile(path)
+  }
   return tab
 }
 
@@ -320,6 +460,7 @@ async function locate(path: string) {
   try {
     search.value = false
     gitVisible.value = false
+    closeReview()
     filter.value = ''
     await tree.locate(path)
     await nextTick()
@@ -426,7 +567,7 @@ async function chooseOperation(action: string) {
   const node = selectedNode.value
   const path = selectedPath.value
   const folder = node?.entryKind === 'directory' ? path : parent(path)
-  if (action === 'search') { searchScope.value = folder; search.value = true; return }
+  if (action === 'search') { closeReview(); searchScope.value = folder; search.value = true; return }
   if (action === 'history' && node?.entryKind === 'file') { await showFileHistory(path); return }
   if (action === 'path' && path) {
     try { await navigator.clipboard.writeText(path) } catch (failure) { report(failure) }
@@ -495,6 +636,8 @@ async function refresh(batch: FileChanges = { rescan: true, paths: [] }) {
 
 /** Refreshes the visible project including its live Git summary. */
 async function refreshAll() {
+  reviewGeneration.value++
+  previewGeneration.value++
   await refresh()
   await ws.refresh()
   await git.refresh()
@@ -507,7 +650,7 @@ function persist() {
   const value = {
     appearance: appearance.value, sidebar: parseFloat(String(sideSize.value)) || 244,
     sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
-    gitRepo: gitRepo.value,
+    gitRepo: gitRepo.value, themeId: themeId.value, bookmarks: bookmarks.value, recentFiles: recentFiles.value,
     tabs: tabs.value.map(tab => ({
       path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
     })), expanded: expanded.value.slice(0, 128),
@@ -531,10 +674,14 @@ function recoverable(clear = false) {
 /** Initializes one workspace once its root is bound and restores the working layout. */
 async function initialize() {
   let preferredGit: string | undefined
+  generated.value = behavior.value.showGenerated
   try { await tree.load() } catch (failure) { report(failure) }
   try {
     const layout = await loadLayout()
     appearance.value = layout.appearance
+    themeId.value = layout.themeId ?? null
+    bookmarks.value = layout.bookmarks ?? []
+    recentFiles.value = layout.recentFiles ?? []
     preferredGit = layout.gitRepo ?? undefined
     sideSize.value = layout.sidebar + 'px'
     sidebarHidden.value = layout.sidebarHidden
@@ -542,7 +689,9 @@ async function initialize() {
     for (const path of layout.expanded) {
       try { await tree.load(path); expanded.value.push(path) } catch { /* Stale folder. */ }
     }
-    for (const position of layout.tabs) await documents.open(position.path, position, false)
+    if (behavior.value.restoreTabs) {
+      for (const position of layout.tabs) await documents.open(position.path, position, false)
+    }
     for (const draft of await recoverDrafts()) await documents.recover(draft)
     const restore = documents.find(layout.active ?? '') ?? tabs.value[0]
     active.value = restore?.path ?? ''
@@ -572,14 +721,24 @@ async function closeWindow() {
 
 /** Handles project shortcuts independently of the active input component. */
 function keyboard(event: KeyboardEvent) {
-  if (!event.ctrlKey || event.altKey) return
   const key = event.key.toLowerCase()
+  if (reviewVisible.value && sidebarHidden.value === false && !settingsOpen.value && !confirmDialog.value &&
+      event.altKey && !event.ctrlKey && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)) {
+    if (key === 'arrowup' || key === 'arrowdown') { event.preventDefault(); reviewPanel.value?.step(key === 'arrowup' ? -1 : 1) }
+    else if (key === 'enter') { event.preventDefault(); void reviewPanel.value?.mark() }
+    return
+  }
+  if (!event.ctrlKey || event.altKey) return
   if (key === 's' && current.value) { event.preventDefault(); void documents.save(current.value) }
   else if (key === 'o') { event.preventDefault(); void ws.pick() }
-  else if (key === 'p' || (key === 'f' && event.shiftKey)) {
+  else if (key === 'r' && event.shiftKey && behavior.value.reviewShortcut && gitRepo.value !== null) {
+    event.preventDefault()
+    toggleReview()
+  } else if (key === 'p' || (key === 'f' && event.shiftKey)) {
     event.preventDefault()
     search.value = true
     gitVisible.value = false
+    closeReview()
     searchScope.value = ''
   } else if (key === 'w' && current.value) { event.preventDefault(); void closeTab(current.value) }
 }
@@ -589,15 +748,18 @@ function focusedWindow() {
   if (layoutReady && Date.now() >= preventPollUntil) {
     preventPollUntil = Date.now() + 500
     void refresh()
+    if (reviewVisible.value) reviewGeneration.value++
     git.schedule()
   }
 }
 
 watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
-watch(gitRepo, () => { closeDiff(); historyTarget.value = undefined })
+watch(gitRepo, () => { closeDiff(); historyTarget.value = undefined; if (gitRepo.value === null) closeReview() })
 watch(() => [active.value, second.value], () => { blameDialog.value = false })
 watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
+watch(() => gitSnapshot.value?.stamp, () => { if (reviewVisible.value) reviewGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
+  themeId.value, bookmarks.value.join('\0'), recentFiles.value.join('\0'),
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
   if (layoutTimer) clearTimeout(layoutTimer)
@@ -611,14 +773,22 @@ watch(() => tabs.value.map(tab => [tab.path, tab.dirty, tab.state.doc]), () => {
 onMounted(async () => {
   window.addEventListener('keydown', keyboard)
   window.addEventListener('focus', focusedWindow)
+  scheme.addEventListener('change', systemThemeChanged)
   try {
     subscriptions = await Promise.all([
-      onFilesChanged(batch => { void refresh(batch); git.schedule() }),
-      getCurrentWindow().listen('workspace-git-changed', () => { historyGeneration.value++; git.schedule() }),
+      onFilesChanged(batch => {
+        if (filePreview.value && (batch.rescan || batch.paths.includes(filePreview.value.path))) previewGeneration.value++
+        reviewGeneration.value++
+        void refresh(batch)
+        git.schedule()
+      }),
+      getCurrentWindow().listen('workspace-git-changed', () => { historyGeneration.value++; reviewGeneration.value++; git.schedule() }),
+      getCurrentWindow().listen('workbench-appearance-changed', () => { void reloadAppearance().catch(report) }),
       getCurrentWindow().onCloseRequested(event => { event.preventDefault(); void closeWindow() }),
     ])
   } catch (failure) { report(failure) }
   void loadRecent()
+  await reloadAppearance().catch(report)
   await ws.refresh()
 })
 onBeforeUnmount(() => {
@@ -627,13 +797,15 @@ onBeforeUnmount(() => {
   subscriptions.forEach(unlisten => unlisten())
   window.removeEventListener('keydown', keyboard)
   window.removeEventListener('focus', focusedWindow)
+  scheme.removeEventListener('change', systemThemeChanged)
 })
 </script>
 
 <template>
   <NConfigProvider :theme="naive.theme" :theme-overrides="naive.overrides" inline-theme-disabled>
     <div class="workbench" :style="styles">
-      <header class="toolbar">
+      <WallpaperLayer v-if="activeTheme.theme?.wallpaper?.enabled" :wallpaper="activeTheme.theme.wallpaper" @asset-error="status = $event" />
+      <header class="toolbar" :style="regions.title">
         <NButton size="small" secondary :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
           <template #icon><NIcon :component="FolderOpen" /></template>
           打开文件夹
@@ -646,20 +818,28 @@ onBeforeUnmount(() => {
             <template #icon><NIcon :component="RefreshCw" /></template>
           </NButton>
           <NButton size="small" quaternary title="搜索项目" aria-label="搜索项目"
-            @click="search = !search; gitVisible = false; sidebarHidden = false; searchScope = ''">
+            @click="search = !search; gitVisible = false; closeReview(); sidebarHidden = false; searchScope = ''">
             <template #icon><NIcon :component="Search" /></template>
           </NButton>
           <NButton size="small" quaternary title="Git 变更" aria-label="Git 变更"
-            @click="gitVisible = !gitVisible; search = false; sidebarHidden = false">
+            @click="gitVisible = !gitVisible; search = false; closeReview(); sidebarHidden = false">
             <template #icon><NIcon :component="GitBranch" /></template>
           </NButton>
           <NButton v-if="gitRepo !== null" size="small" quaternary title="Git 历史" aria-label="Git 历史" @click="toggleHistory">
             <template #icon><NIcon :component="History" /></template>
           </NButton>
           <NButton v-if="gitRepo !== null" size="small" quaternary @click="openAdvanced()">高级 Git</NButton>
+          <NButton size="small" quaternary :disabled="gitRepo === null"
+            :title="gitRepo === null ? '当前目录无可用 Git 仓库，变更审阅不可用' : '变更审阅'" @click="toggleReview">
+            <template #icon><NIcon :component="ListChecks" /></template>变更审阅
+          </NButton>
           <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
         </template>
-        <NSelect v-model:value="appearance" class="appearance" size="small" aria-label="主题" :options="appearanceOptions" />
+        <NSelect :value="quickTheme" class="appearance" size="small" aria-label="主题" :options="appearanceOptions"
+          :placeholder="activeTheme.theme?.name ?? '主题'" @update:value="setQuickTheme" />
+        <NButton quaternary size="small" title="工作台设置" aria-label="工作台设置" @click="openSettings">
+          <template #icon><NIcon :component="Settings" /></template>
+        </NButton>
       </header>
 
       <NAlert v-if="ws.error || error || status" type="warning" closable class="notice"
@@ -667,18 +847,25 @@ onBeforeUnmount(() => {
 
       <main v-if="ws.snapshot" class="main" :class="{ 'main-with-history': historyVisible && gitRepo !== null }">
         <NSplit :size="sidebarHidden ? '0px' : sideSize" :disabled="sidebarHidden" min="160px" max="460px"
-          :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
+          :style="regions.divider" :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
           <template #1>
-            <SearchPanel v-if="search && !sidebarHidden" :directory="searchScope" @result="showHit" />
-            <GitPanel v-else-if="gitVisible && !sidebarHidden" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
+            <GitReview v-if="reviewVisible && !sidebarHidden" ref="reviewPanel" :style="regions.git" :git="git"
+              :generation="reviewGeneration" :dirty="dirtyPaths" :confirm="confirmAction" :path-for="projectGitPath"
+              @diff="showReviewDiff" @reset-diff="reviewComparison = undefined" @close="closeReview" />
+            <SearchPanel v-else-if="search && !sidebarHidden" :style="regions.files" :directory="searchScope"
+              :default-glob="behavior.searchGlob" @result="showHit" />
+            <GitPanel v-else-if="gitVisible && !sidebarHidden" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
               :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" />
-            <aside v-else-if="!sidebarHidden" class="files" aria-label="项目文件">
+            <aside v-else-if="!sidebarHidden" class="files" :style="regions.files" aria-label="项目文件">
               <div class="file-controls">
                 <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件" />
                 <NDropdown :options="controls" trigger="click" @select="chooseOperation">
                   <NButton quaternary size="small">文件操作</NButton>
                 </NDropdown>
               </div>
+              <NDropdown v-if="navigation.length" :options="navigation" trigger="click" @select="key => choose(String(key).split(':').slice(1).join(':'))">
+                <NButton quaternary size="small">书签与最近文件</NButton>
+              </NDropdown>
               <NCheckbox v-model:checked="generated" size="small" @update:checked="tree.reset().catch(report)">显示生成目录</NCheckbox>
               <NTree ref="treeView" block-line virtual-scroll :data="nodes" :pattern="filter" :render-prefix="treePrefix" :render-suffix="treeSuffix"
                 :expanded-keys="expanded" :selected-keys="selected" :on-load="expandTree"
@@ -689,10 +876,15 @@ onBeforeUnmount(() => {
           </template>
 
           <template #2>
-            <GitDiff v-if="diffTarget" :git="git" :target="diffTarget" :revision="revisionTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
+            <GitDiff v-if="reviewComparison" :git="git" :target="{ path: reviewComparison.path, mode: 'working' }"
+              :fixed="reviewComparison.data" :dirty="dirtyPaths" :path-for="projectGitPath" :confirm="confirmAction"
+              @close="reviewComparison = undefined" />
+            <GitDiff v-else-if="diffTarget" :git="git" :target="diffTarget" :revision="revisionTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
               :confirm="confirmAction" @close="closeDiff" @open="choose" @step="stepDiff" />
-            <section v-else class="document" aria-label="文档编辑器">
-              <div class="document-bar tab-bar" aria-label="打开的标签">
+            <section v-else class="document" :class="{ 'document-wallpaper': activeTheme.theme?.editorWallpaper?.enabled }"
+              :style="regions.editor" aria-label="文档编辑器">
+              <WallpaperLayer v-if="activeTheme.theme?.editorWallpaper?.enabled" :wallpaper="activeTheme.theme.editorWallpaper" @asset-error="status = $event" />
+              <div class="document-bar tab-bar" :style="regions.tabs" aria-label="打开的标签">
                 <div v-for="tab in tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
                   <NButton quaternary size="small" :title="tab.path" @click="choose(tab.path)">
                     {{ leaf(tab.path) }}{{ tab.dirty ? ' · 未保存' : '' }}{{ tab.external ? ' ⚠' : '' }}
@@ -700,13 +892,21 @@ onBeforeUnmount(() => {
                   <NButton quaternary size="tiny" :aria-label="'关闭 '+leaf(tab.path)" @click="closeTab(tab)">×</NButton>
                 </div>
               </div>
-              <div v-if="current" class="document-bar actions">
+              <ProjectPreview v-if="filePreview" :path="filePreview.path" :kind="filePreview.kind"
+                :source="markdownSource" :generation="previewGeneration" @close="filePreview = undefined" />
+              <div v-if="current && !filePreview" class="document-bar actions" :style="regions.tools">
                 <NButton size="tiny" secondary :loading="current.saving" :disabled="current.info.preview || !!current.external"
                   @click="documents.save(current)">
                   <template #icon><NIcon :component="Save" /></template>保存
                 </NButton>
                 <NButton quaternary size="tiny" @click="chooseOperation('saveAs')">另存</NButton>
                 <NButton quaternary size="tiny" @click="locate(current.path)">定位</NButton>
+                <NButton quaternary size="tiny" @click="toggleBookmark(current.path)">
+                  {{ bookmarks.includes(current.path) ? '移除书签' : '添加书签' }}
+                </NButton>
+                <NButton v-if="/\.(md|markdown)$/i.test(current.path)" quaternary size="tiny" @click="openPreview(current.path, 'markdown')">
+                  预览 Markdown
+                </NButton>
                 <NButton quaternary size="tiny" :disabled="tabs.length < 2" @click="toggleSplit">
                   {{ second ? '关闭分屏' : '分屏' }}
                 </NButton>
@@ -728,7 +928,7 @@ onBeforeUnmount(() => {
                   :options="['', '纯文本', 'Java', 'JavaScript', 'TypeScript', 'Vue', 'Rust', 'Python', 'JSON', 'XML', 'HTML', 'SQL'].map(value => ({ value, label: value || '自动高亮' }))" />
                 <NSpin v-if="loading" size="small" aria-label="正在读取文件" />
               </div>
-              <NAlert v-if="current?.external" type="warning" class="notice">
+              <NAlert v-if="!filePreview && current?.external" type="warning" class="notice">
                 {{ current.external === 'deleted' ? '磁盘文件已删除，当前缓冲仍保留。' : '磁盘内容已修改。' }}
                 <div class="actions">
                   <NButton size="tiny" @click="reloadCurrent">重载磁盘内容</NButton>
@@ -736,8 +936,8 @@ onBeforeUnmount(() => {
                   <NButton v-if="current.external === 'changed'" size="tiny" @click="overwrite">确认覆盖</NButton>
                 </div>
               </NAlert>
-              <div v-if="!primary" class="editor-empty">选择文件以读取内容</div>
-              <div v-else class="editors">
+              <div v-if="!primary && !filePreview" class="editor-empty">选择文件以读取内容</div>
+              <div v-if="primary" v-show="!filePreview" class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
                   <template #1><EditorPane :tab="primary" :jump="jump" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
                     :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
@@ -756,7 +956,7 @@ onBeforeUnmount(() => {
         <BlameDialog v-if="blameDialog && blameDocument && current" :document="blameDocument" :text="current.state.doc.toString()"
           :generation="historyGeneration" @close="blameDialog = false" @select="(oid, original) => showFileHistory(undefined, oid, original)" />
         <GitHistory v-if="historyVisible && gitRepo !== null" :repo="gitRepo" :target="historyTarget"
-          :generation="historyGeneration" :palette-version="appearance" @close="historyVisible = false"
+          :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :style="regions.history" :details-style="regions.details" @close="historyVisible = false"
           @diff="showRevision" @back="closeDiff" @manage="openAdvanced" />
       </main>
 
@@ -775,7 +975,7 @@ onBeforeUnmount(() => {
         </template>
       </main>
 
-      <footer v-if="ws.snapshot" class="status" aria-label="工作区状态">
+      <footer v-if="ws.snapshot" class="status" :style="regions.status" aria-label="工作区状态">
         <NIcon :component="GitBranch" />
         <span v-if="gitCounts" :title="gitChosen?.root">
           已暂存 {{ gitCounts.staged }} · 未暂存 {{ gitCounts.unstaged }} · 未跟踪 {{ gitCounts.untracked }}
@@ -794,10 +994,13 @@ onBeforeUnmount(() => {
         </NButton>
       </footer>
 
-      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="styles" :git="git" :dirty="dirtyPaths" :source="advancedSource"
+      <AppearanceSettings v-if="settingsOpen" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
+        :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"
+        :style="[styles, regions.overlay]" @preview="previewTheme" @apply="applySettings" @close="closeSettings" />
+      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :dirty="dirtyPaths" :source="advancedSource"
         :generation="historyGeneration" :confirm="confirmAction" @close="advancedOpen = false"
         @diff="openStashDiff" @conflict="openConflict" />
-      <GitConflict v-if="conflictPath && gitRepo !== null" :style="styles" :git="git" :path="conflictPath" :dirty="dirtyPaths"
+      <GitConflict v-if="conflictPath && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :path="conflictPath" :dirty="dirtyPaths"
         :path-for="projectGitPath" :confirm="confirmAction" @close="closeConflict" @dirty="value => conflictDirty = value" />
 
       <NModal v-model:show="compareDialog" preset="card" title="磁盘版本与本地缓冲" class="compare-dialog">

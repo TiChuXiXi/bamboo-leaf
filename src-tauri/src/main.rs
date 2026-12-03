@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod advanced_git;
+mod appearance;
 mod drafts;
 mod encoding;
 mod files;
@@ -9,6 +10,8 @@ mod git;
 mod git_resolution;
 mod history;
 mod local_tools;
+mod preview;
+mod review;
 mod search;
 mod settings;
 mod watch;
@@ -24,6 +27,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .manage(settings::Settings::default())
+        .manage(appearance::AppearanceStore::default())
+        .manage(review::ReviewStore::default())
         .setup(move |app| {
             if let Some(path) = argument.as_deref() {
                 open_startup(app.handle(), path);
@@ -56,7 +61,18 @@ fn main() {
             git_history_cancel,
             git_action,
             git_cancel,
-            git_track
+            git_track,
+            appearance_state,
+            appearance_update,
+            appearance_pick_image,
+            appearance_image,
+            appearance_import,
+            appearance_export,
+            preview_raster,
+            preview_markdown,
+            git_review,
+            workbench_diagnostics,
+            workbench_cancel
         ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {

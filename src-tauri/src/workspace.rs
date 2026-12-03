@@ -1,8 +1,11 @@
 // Bind native folder selection to a window and keep document commands inside that scope.
-use crate::{files, git, git_resolution, history, local_tools, search, settings, watch};
+use crate::{
+    appearance, files, git, git_resolution, history, local_tools, preview, review, search,
+    settings, watch,
+};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
     path::{Path, PathBuf},
@@ -11,7 +14,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Semaphore;
 use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
@@ -38,6 +41,7 @@ pub struct Sessions {
     git_actions: Mutex<HashMap<String, (u32, Arc<AtomicBool>)>>,
     git_watches: Mutex<HashMap<String, notify::RecommendedWatcher>>,
     git_watch_revision: Mutex<HashMap<String, u32>>,
+    activity: Mutex<VecDeque<Activity>>,
 }
 
 impl Default for Sessions {
@@ -59,6 +63,7 @@ impl Default for Sessions {
             git_actions: Mutex::default(),
             git_watches: Mutex::default(),
             git_watch_revision: Mutex::default(),
+            activity: Mutex::default(),
         }
     }
 }
@@ -831,6 +836,12 @@ pub async fn git_action(
 ) -> Result<git::Outcome, String> {
     let label = window.label().to_owned();
     let id = request.id;
+    let kind = activity_label(&request.kind);
+    let started = std::time::Instant::now();
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let owner = window.hwnd().map_err(|error| error.to_string())?.0 as usize;
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -853,6 +864,26 @@ pub async fn git_action(
     {
         actions.remove(&label);
     }
+    drop(actions);
+    let status = match &result {
+        Ok(outcome) => outcome
+            .push_error
+            .as_deref()
+            .map(activity_label)
+            .unwrap_or_else(|| "ok".into()),
+        Err(error) => activity_label(error),
+    };
+    let mut activity = sessions.activity.lock().expect("activity mutex");
+    if activity.len() == 100 {
+        activity.pop_front();
+    }
+    activity.push_back(Activity {
+        window: label,
+        operation: kind,
+        started_at,
+        duration_ms: started.elapsed().as_millis() as u64,
+        result: status,
+    });
     result
 }
 
@@ -912,4 +943,397 @@ pub async fn git_track(
         Ok(())
     })
     .await
+}
+
+/// Returns the global theme library revision without exposing its filesystem location.
+#[tauri::command]
+pub async fn appearance_state(app: AppHandle) -> Result<appearance::View, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        let store = app.state::<appearance::AppearanceStore>();
+        let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
+        appearance::read(&folder)
+    })
+    .await
+    .map_err(|_| "theme_storage_failed".to_owned())?
+}
+
+/// Persists one reviewed library revision and invalidates the other application windows.
+#[tauri::command]
+pub async fn appearance_update(
+    app: AppHandle,
+    revision: String,
+    book: appearance::Book,
+) -> Result<appearance::View, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        let store = app.state::<appearance::AppearanceStore>();
+        let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
+        let result = appearance::save(&folder, &revision, book)?;
+        let _ = app.emit("workbench-appearance-changed", ());
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "theme_storage_failed".to_owned())?
+}
+
+/// Accepts a native picker result or a file under the calling workspace. Writes a managed asset.
+#[tauri::command]
+pub async fn appearance_pick_image(
+    window: WebviewWindow,
+    app: AppHandle,
+    project_path: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = if let Some(name) = project_path.as_deref() {
+            let root = app
+                .state::<Sessions>()
+                .root(window.label())
+                .ok_or("workspace_required")?;
+            files::existing(&root, name)?
+        } else {
+            let Some(picked) = app
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("选择背景图片")
+                .add_filter("静态图片", &["png", "jpg", "jpeg", "webp"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            picked.into_path().map_err(|_| "theme_invalid_asset")?
+        };
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        let data = if project_path.is_some() {
+            preview::read_scoped(&path, preview::IMAGE_LIMIT)?
+        } else {
+            preview::read_limited(&path, preview::IMAGE_LIMIT)?
+        };
+        let store = app.state::<appearance::AppearanceStore>();
+        let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
+        preview::keep_asset(&folder, &data).map(Some)
+    })
+    .await
+    .map_err(|_| "theme_storage_failed".to_owned())?
+}
+
+/// Reads a verified managed image without granting the renderer access to the local filesystem.
+#[tauri::command]
+pub async fn appearance_image(
+    app: AppHandle,
+    key: String,
+) -> Result<preview::ImagePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        preview::asset_preview(&folder, &key)
+    })
+    .await
+    .map_err(|_| "theme_invalid_asset".to_owned())?
+}
+
+/// Validates an explicitly selected bundle and copies only verified assets into app data.
+#[tauri::command]
+pub async fn appearance_import(
+    window: WebviewWindow,
+    app: AppHandle,
+    project_path: Option<String>,
+) -> Result<Option<appearance::Theme>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = if let Some(name) = project_path {
+            let root = app
+                .state::<Sessions>()
+                .root(window.label())
+                .ok_or("workspace_required")?;
+            files::existing(&root, &name)?
+        } else {
+            let Some(chosen) = app
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("导入主题")
+                .add_filter("代码工作台主题", &["codetheme", "json"])
+                .blocking_pick_file()
+            else {
+                return Ok(None);
+            };
+            chosen.into_path().map_err(|_| "theme_zip_invalid")?
+        };
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        let store = app.state::<appearance::AppearanceStore>();
+        let _guard = store.0.lock().map_err(|_| "theme_storage_failed")?;
+        appearance::import(&folder, &path).map(Some)
+    })
+    .await
+    .map_err(|_| "theme_storage_failed".to_owned())?
+}
+
+/// Opens a native save dialog before exporting the current theme with or without local assets.
+#[tauri::command]
+pub async fn appearance_export(
+    window: WebviewWindow,
+    app: AppHandle,
+    theme: appearance::Theme,
+    package: bool,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        appearance::validate(&theme)?;
+        let ext = if package { "codetheme" } else { "json" };
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("导出主题")
+            .set_file_name(format!("{}.{ext}", theme.id))
+            .add_filter("代码工作台主题", &[ext])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let mut path = selected.into_path().map_err(|_| "theme_zip_invalid")?;
+        if path.extension().is_none() {
+            path.set_extension(ext);
+        }
+        let folder = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "theme_storage_failed")?;
+        appearance::export(&folder, &path, &theme)?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "theme_storage_failed".to_owned())?
+}
+
+/// Reads one bounded raster image from the calling workspace and returns inert image data.
+#[tauri::command]
+pub async fn preview_raster(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+) -> Result<preview::ImagePreview, String> {
+    scoped(window, app, move |root, _| {
+        let path = files::existing(root, &name)?;
+        preview::image_preview(&preview::read_scoped(&path, preview::IMAGE_LIMIT)?)
+    })
+    .await
+}
+
+/// Parses Markdown provided by the editor or a workspace file. No network or filesystem write is made.
+#[tauri::command]
+pub async fn preview_markdown(
+    window: WebviewWindow,
+    app: AppHandle,
+    name: String,
+    source: Option<String>,
+) -> Result<String, String> {
+    scoped(window, app, move |root, _| {
+        files::relative(&name)?;
+        match source {
+            Some(source) => preview::markdown(&source),
+            None => {
+                let document = files::read(root, &name, None)?;
+                preview::markdown(&document.document.text)
+            }
+        }
+    })
+    .await
+}
+
+/// Reads or marks a review scope after resolving the caller's actual repository boundary.
+#[tauri::command]
+pub async fn git_review(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    request: review::Request,
+) -> Result<review::Response, String> {
+    let owner = app.clone();
+    git_task(window, app, repo, move |repository| {
+        let folder = owner
+            .path()
+            .app_data_dir()
+            .map_err(|_| "review_storage_failed")?;
+        review::run(
+            repository,
+            &folder,
+            &owner.state::<review::ReviewStore>(),
+            request,
+        )
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Activity {
+    window: String,
+    operation: String,
+    started_at: u64,
+    duration_ms: u64,
+    result: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    version: String,
+    git: Option<String>,
+    ripgrep: Option<String>,
+    native_private_bytes: Option<usize>,
+    native_working_set_bytes: Option<usize>,
+    projects: usize,
+    git_tasks: usize,
+    search_tasks: usize,
+    history_tasks: usize,
+    file_watch: bool,
+    git_watch: bool,
+    operations: Vec<Activity>,
+}
+
+/// Samples Windows memory for the native application process, without spawning a diagnostic tool.
+fn process_memory() -> (Option<usize>, Option<usize>) {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        },
+        Threading::GetCurrentProcess,
+    };
+    // Windows accepts the extended structure through the base counter pointer and its byte size.
+    let mut counters: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut counters as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    if ok == 0 {
+        (None, None)
+    } else {
+        (Some(counters.PrivateUsage), Some(counters.WorkingSetSize))
+    }
+}
+
+/// Reports the caller's actual local tools, watchers, tasks and bounded sanitized Git activity.
+#[tauri::command]
+pub async fn workbench_diagnostics(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Diagnostics, String> {
+    let label = window.label().to_owned();
+    let version = app.package_info().version.to_string();
+    scoped(window, app, move |root, state| {
+        let (native_private_bytes, native_working_set_bytes) = process_memory();
+        Ok(Diagnostics {
+            version,
+            git: local_tools::git_version(root),
+            ripgrep: local_tools::ripgrep_version(root),
+            native_private_bytes,
+            native_working_set_bytes,
+            projects: state.roots.lock().expect("sessions mutex").len(),
+            git_tasks: usize::from(
+                state
+                    .git_actions
+                    .lock()
+                    .expect("git actions mutex")
+                    .contains_key(&label),
+            ),
+            search_tasks: usize::from(
+                state
+                    .searches
+                    .lock()
+                    .expect("search mutex")
+                    .contains_key(&label),
+            ),
+            history_tasks: state
+                .history_jobs
+                .lock()
+                .expect("history mutex")
+                .get(&label)
+                .map_or(0, HashMap::len),
+            file_watch: state
+                .watchers
+                .lock()
+                .expect("watch mutex")
+                .contains_key(&label),
+            git_watch: state
+                .git_watches
+                .lock()
+                .expect("git watch mutex")
+                .contains_key(&label),
+            operations: state
+                .activity
+                .lock()
+                .expect("activity mutex")
+                .iter()
+                .rev()
+                .filter(|entry| entry.window == label)
+                .cloned()
+                .collect(),
+        })
+    })
+    .await
+}
+
+/// Cancels only the requested task class owned by this project window.
+#[tauri::command]
+pub fn workbench_cancel(window: WebviewWindow, app: AppHandle, kind: String) {
+    let state = app.state::<Sessions>();
+    let label = window.label();
+    match kind.as_str() {
+        "git" => {
+            if let Some((_, flag)) = state
+                .git_actions
+                .lock()
+                .expect("git actions mutex")
+                .get(label)
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        "search" => {
+            if let Some((_, flag)) = state.searches.lock().expect("search mutex").get(label) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        "history" => {
+            if let Some(slots) = state.history_jobs.lock().expect("history mutex").get(label) {
+                for (_, flag) in slots.values() {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        _ => (),
+    }
+}
+
+/// Returns a bounded activity label. Raw paths, messages and Git diagnostics stay out of the log.
+fn activity_label(input: &str) -> String {
+    if !input.is_empty()
+        && input.len() <= 64
+        && input
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c == b'_' || c == b'-')
+    {
+        input.to_owned()
+    } else {
+        "git_command_failed".into()
+    }
 }

@@ -97,14 +97,14 @@ pub struct Detail {
 pub struct ChangeSet {
     left: Option<String>,
     right: String,
-    files: Vec<Change>,
+    pub(crate) files: Vec<Change>,
 }
 
 #[derive(Serialize)]
 pub struct Change {
-    code: char,
-    old_path: Option<String>,
-    path: Option<String>,
+    pub(crate) code: char,
+    pub(crate) old_path: Option<String>,
+    pub(crate) path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -607,7 +607,7 @@ fn detail(
 }
 
 /// Compares two exact commit trees, or one root tree, returning rename paths from Git's raw records.
-fn change_set(
+pub(crate) fn change_set(
     repo: &Repository,
     left: Option<&str>,
     right: &str,
@@ -667,7 +667,7 @@ fn change_set(
 }
 
 /// Resolves the exact path inside a commit tree and reuses M2's bounded text decoding.
-fn snapshot(
+pub(crate) fn snapshot(
     repo: &Repository,
     label: &'static str,
     oid: &str,

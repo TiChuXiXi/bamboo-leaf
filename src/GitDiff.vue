@@ -55,8 +55,11 @@ const appearance = EditorView.theme({
   '&': { color: 'var(--text)', backgroundColor: 'var(--editor)' },
   '.cm-content': { fontFamily: 'var(--mono)' },
   '.cm-gutters': { backgroundColor: 'var(--panel)', color: 'var(--muted)', borderColor: 'var(--border)' },
-  '.cm-deletedChunk': { backgroundColor: 'color-mix(in srgb, var(--warning) 15%, var(--editor))' },
-  '.cm-insertedLine': { backgroundColor: 'color-mix(in srgb, var(--accent) 15%, var(--editor))' },
+  // Both layouts take line and inline colors from the active semantic theme.
+  '.cm-deletedChunk, .cm-deletedLine': { backgroundColor: 'var(--diffRemoved)' },
+  '.cm-insertedLine, .cm-changedLine': { backgroundColor: 'var(--diffAdded)' },
+  '.cm-insertedText, .cm-changedText': { backgroundColor: 'var(--diffInlineAdded)' },
+  '.cm-deletedText, .cm-deletedChunk .cm-changedText': { backgroundColor: 'var(--diffInlineRemoved)' },
 })
 const readOnly = [lineNumbers(), appearance, EditorState.readOnly.of(true), EditorView.editable.of(false)]
 const collapseUnchanged = { margin: 3, minSize: 8 }

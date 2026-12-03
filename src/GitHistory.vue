@@ -7,7 +7,8 @@ import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, HistoryChange,
 import { createGraph, drawGraph, ROW_HEIGHT } from './history-graph'
 import type { GraphRow } from './history-graph'
 
-const props = defineProps<{ repo: string; generation: number; paletteVersion: string; target?: FileHistoryTarget }>()
+// The details region may override the palette of its neighboring history list.
+const props = defineProps<{ repo: string; generation: number; paletteVersion: string; target?: FileHistoryTarget; detailsStyle?: Record<string, string> }>()
 const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; manage: [oid: string] }>()
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
@@ -377,7 +378,7 @@ onBeforeUnmount(() => {
           <span v-if="sparse || pageStart" class="side-note">筛选或分页边界</span>
         </div>
       </div>
-      <aside class="history-details" aria-label="提交详情">
+      <aside class="history-details" :style="detailsStyle" aria-label="提交详情">
         <NAlert v-if="detailFailure" type="warning">{{ detailFailure }}</NAlert>
         <NSpin v-if="loadingDetail" size="small" />
         <template v-if="detail || compared">

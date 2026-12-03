@@ -26,6 +26,9 @@ pub struct Geometry {
 #[serde(rename_all = "camelCase", default)]
 pub struct Layout {
     pub appearance: String,
+    pub theme_id: Option<String>,
+    pub bookmarks: Vec<String>,
+    pub recent_files: Vec<String>,
     pub sidebar: f64,
     pub sidebar_hidden: bool,
     pub split_size: f64,
@@ -42,6 +45,9 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             appearance: "light".into(),
+            theme_id: None,
+            bookmarks: Vec::new(),
+            recent_files: Vec::new(),
             sidebar: 244.0,
             sidebar_hidden: false,
             split_size: 0.5,
@@ -166,6 +172,21 @@ pub fn write_layout(app: &AppHandle, root: String, mut layout: Layout) -> Result
     if !matches!(layout.appearance.as_str(), "light" | "dark" | "warm") {
         return Err("invalid_appearance".into());
     }
+    if layout
+        .theme_id
+        .as_deref()
+        .is_some_and(|value| !crate::appearance::selector(value))
+    {
+        return Err("invalid_appearance".into());
+    }
+    layout.bookmarks.truncate(60);
+    layout.recent_files.truncate(32);
+    layout
+        .bookmarks
+        .retain(|path| files::relative(path).is_ok());
+    layout
+        .recent_files
+        .retain(|path| files::relative(path).is_ok());
     layout.sidebar = layout.sidebar.clamp(160.0, 460.0);
     layout.split_size = layout.split_size.clamp(0.2, 0.8);
     if layout

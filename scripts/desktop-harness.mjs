@@ -46,11 +46,11 @@ async function until(label, callback, timeout = 16000) {
   throw Error(label + (lastFailure ? ': ' + lastFailure.message : ''), { cause: lastFailure })
 }
 
-/** Connects to the test WebView's loopback debugging endpoint and exposes bounded CDP operations. */
-async function connect(port) {
+/** Connects to a matching fixture WebView on this loopback debugging endpoint and exposes bounded CDP operations. */
+async function connect(port, matches = () => true) {
   const endpoint = await until('WebView2 debugging target', async () => {
     const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
-    return targets.find(target => target.type === 'page' && target.webSocketDebuggerUrl)?.webSocketDebuggerUrl
+    return targets.find(target => target.type === 'page' && target.webSocketDebuggerUrl && matches(target))?.webSocketDebuggerUrl
   })
   const socket = new WebSocket(endpoint)
   await new Promise((resolve, reject) => {
@@ -105,7 +105,7 @@ async function launch(project, phase = 'm1') {
   await new Promise((resolve, reject) => { app.once('spawn', resolve); app.once('error', reject) })
   const page = await connect(port)
   await waitText(page, '最近项目', false)
-  return { app, page }
+  return { app, page, port }
 }
 
 /** Waits for renderer text. If required is false, waits for either a recent list or the welcome title. */
@@ -154,4 +154,4 @@ async function cleanup() {
   }
 }
 
-export { runtime, native, pause, until, launch, waitText, click, edit, close, tracked, cleanup }
+export { runtime, native, pause, until, connect, launch, waitText, click, edit, close, tracked, cleanup }
