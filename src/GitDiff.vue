@@ -4,7 +4,9 @@ import { getChunks, MergeView, unifiedMergeView } from '@codemirror/merge'
 import { EditorState } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import { NAlert, NButton, NSelect, NSpin } from 'naive-ui'
-import { nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { advancedRead } from './git-advanced'
+import type { Hunk, Hunks } from './git-advanced'
 import { gitError } from './git-workspace'
 import { cancelHistory, historyError, historyRead } from './git-history'
 import type { RevisionDiff } from './git-history'
@@ -14,6 +16,7 @@ const props = defineProps<{
   git: GitWorkspace
   target: DiffTarget
   revision?: RevisionDiff
+  fixed?: Comparison
   dirty: string[]
   pathFor: (path: string) => string | null
   confirm: (message: string) => Promise<boolean>
@@ -28,6 +31,14 @@ const busy = ref(false)
 const diff = shallowRef<Comparison>()
 const block = ref(-1)
 const count = ref(0)
+const openHunks = ref(false)
+const hunks = shallowRef<Hunks>()
+const hunkError = ref('')
+const hunkBusy = ref(false)
+const hunkLabel = computed(() => mode.value === 'index' ? '取消暂存此块' : '暂存此块')
+const hunkAllowed = computed(() => !props.revision && !props.fixed && mode.value !== 'total' && props.git.snapshot.value?.writable &&
+  !props.git.snapshot.value?.operation && !props.dirty.includes(props.pathFor(props.target.path) ?? ''))
+let hunkRequest = 0
 const diffModes = [
   { label: 'Index 对工作区', value: 'working' },
   { label: 'HEAD 对 Index', value: 'index' },
@@ -36,6 +47,7 @@ const diffModes = [
 const displayOptions = [{ label: '双栏', value: 'side' }, { label: '统一', value: 'unified' }]
 const codecs = ['UTF-8', 'GBK', 'GB18030', 'Big5', 'UTF-16LE', 'UTF-16BE', 'windows-1252'].map(value => ({ label: value, value }))
 let version = 0
+let drawVersion = 0
 let merge: MergeView | undefined
 let unified: EditorView | undefined
 
@@ -51,6 +63,7 @@ const collapseUnchanged = { margin: 3, minSize: 8 }
 
 /** Releases both possible CodeMirror layouts before switching views or leaving the comparison. */
 function destroy() {
+  drawVersion++
   merge?.destroy()
   unified?.destroy()
   merge = undefined
@@ -62,8 +75,9 @@ function destroy() {
 /** Mounts a read-only merge renderer after the host and actual comparison are both available. */
 async function draw() {
   destroy()
+  const request = drawVersion
   await nextTick()
-  if (!host.value || !diff.value) return
+  if (request !== drawVersion || !host.value || !diff.value) return
   const { left, right } = diff.value
   if (props.revision?.snapshot && right.kind === 'text') {
     unified = new EditorView({ parent: host.value, doc: right.text ?? '', extensions: readOnly })
@@ -96,7 +110,9 @@ async function reload() {
     const encoding = codec.value ?? undefined
     const revision = props.revision
     let data: Comparison
-    if (revision?.snapshot && revision.path) {
+    if (props.fixed) {
+      data = props.fixed
+    } else if (revision?.snapshot && revision.path) {
       const side = await historyRead(revision.repository, 'file', { oid: revision.right, path: revision.path, encoding })
       data = { left: { label: '', path: '', kind: 'absent', encoding: null, text: null, version: null }, right: side }
     } else if (revision) {
@@ -143,14 +159,51 @@ async function discard() {
   }
 }
 
+/** Reads the native patch blocks for the current file and discards any prior request. */
+async function loadHunks() {
+  const selected = props.git.repo.value
+  if (selected === null || !openHunks.value || !hunkAllowed.value) return
+  const request = ++hunkRequest
+  hunkBusy.value = true
+  hunks.value = undefined
+  hunkError.value = ''
+  try {
+    const result = await advancedRead(selected, 'hunks', { path: props.target.path, mode: mode.value })
+    if (request === hunkRequest) hunks.value = result
+  } catch (failure) {
+    if (request === hunkRequest) hunkError.value = gitError(failure)
+  } finally {
+    if (request === hunkRequest) hunkBusy.value = false
+  }
+}
+
+/** Confirms one exact chunk, applying only the displayed native patch against its reviewed index. */
+async function applyHunk(chunk: Hunk) {
+  const patch = hunks.value
+  const snapshot = props.git.snapshot.value
+  const selected = props.git.repo.value
+  const path = props.target.path
+  const strategy = mode.value
+  if (!patch || !snapshot || !hunkAllowed.value || selected === null) return
+  if (!await props.confirm(hunkLabel.value + '？\n' + path + '\n' + chunk.title)) return
+  if (!hunkAllowed.value || props.git.repo.value !== selected || props.target.path !== path || mode.value !== strategy) return
+  const success = await props.git.run('hunk', { paths: [path], confirmed: true,
+    options: { strategy, expected: patch.stamp, number: chunk.number } }, snapshot.stamp)
+  if (!success) hunkError.value = props.git.notice.value
+  else void loadHunks()
+}
+
 const kindLabel: Record<string, string> = {
   binary: '二进制内容', large: '内容超过 Diff 大小上限', encoding: '无法解码，请选择文本编码', object: '此 Git 对象没有可比较的文本',
 }
 watch(() => props.target, next => { mode.value = next.mode })
-watch(() => [props.target.path, mode.value, codec.value, props.revision, props.revision ? null : props.git.snapshot.value?.stamp],
-  () => { cancelHistory('file', 'diff'); void reload() }, { immediate: true })
-watch([diff, display], () => { void draw() })
-onBeforeUnmount(() => { version++; cancelHistory('file', 'diff'); destroy() })
+watch(() => [props.target.path, mode.value, codec.value, props.revision, props.fixed, props.revision || props.fixed ? null : props.git.snapshot.value?.stamp],
+  () => { if (!props.fixed) cancelHistory('file', 'diff'); void reload() }, { immediate: true })
+watch(() => [props.target.path, mode.value], () => { hunkRequest++; hunks.value = undefined; hunkBusy.value = false; openHunks.value = false })
+watch(openHunks, opened => { if (opened) void loadHunks() })
+// A preloaded conflict comparison is already available before this observer is registered.
+watch([diff, display], () => { void draw() }, { immediate: true })
+onBeforeUnmount(() => { version++; hunkRequest++; if (!props.fixed) cancelHistory('file', 'diff'); destroy() })
 </script>
 
 <template>
@@ -161,11 +214,11 @@ onBeforeUnmount(() => { version++; cancelHistory('file', 'diff'); destroy() })
       <NButton size="tiny" quaternary @click="emit('close')">关闭 Diff</NButton>
     </div>
     <div class="document-bar actions git-diff-control">
-      <NSelect v-if="!revision" v-model:value="mode" size="tiny" :options="diffModes" class="git-diff-mode" aria-label="比较基线" />
+      <NSelect v-if="!revision && !fixed" v-model:value="mode" size="tiny" :options="diffModes" class="git-diff-mode" aria-label="比较基线" />
       <NSelect v-if="!revision?.snapshot" v-model:value="display" size="tiny" :options="displayOptions" class="appearance" aria-label="Diff 视图" />
-      <NSelect v-model:value="codec" size="tiny" :options="codecs" clearable placeholder="自动编码" class="git-diff-codec" />
-      <NButton v-if="!revision" quaternary size="tiny" title="上一个文件" @click="emit('step', -1)">上一文件</NButton>
-      <NButton v-if="!revision" quaternary size="tiny" title="下一个文件" @click="emit('step', 1)">下一文件</NButton>
+      <NSelect v-if="!fixed" v-model:value="codec" size="tiny" :options="codecs" clearable placeholder="自动编码" class="git-diff-codec" />
+      <NButton v-if="!revision && !fixed" quaternary size="tiny" title="上一个文件" @click="emit('step', -1)">上一文件</NButton>
+      <NButton v-if="!revision && !fixed" quaternary size="tiny" title="下一个文件" @click="emit('step', 1)">下一文件</NButton>
       <NButton quaternary size="tiny" :disabled="!count" @click="navigate(-1)">上一差异</NButton>
       <NButton quaternary size="tiny" :disabled="!count" @click="navigate(1)">下一差异</NButton>
     </div>
@@ -176,9 +229,11 @@ onBeforeUnmount(() => { version++; cancelHistory('file', 'diff'); destroy() })
     <div v-if="diff" class="document-bar actions git-diff-control">
       <NButton v-if="pathFor(target.path) && diff.right.label === 'Working Tree' && diff.right.kind === 'text'" size="tiny"
         @click="emit('open', pathFor(target.path)!)">打开工作区文件</NButton>
-      <NButton v-if="!revision && mode === 'working' && git.snapshot.value?.writable && diff.right.kind !== 'large'"
+      <NButton v-if="!revision && !fixed && mode === 'working' && git.snapshot.value?.writable && diff.right.kind !== 'large'"
         size="tiny" :disabled="!!git.action.value || !pathFor(target.path) || dirty.includes(pathFor(target.path) ?? '')"
         @click="discard">处理未暂存改动</NButton>
+      <NButton v-if="hunkAllowed && diff.left.kind === 'text' && diff.right.kind === 'text'" size="tiny"
+        @click="openHunks = !openHunks">{{ openHunks ? '收起 Git 差异块' : '查看 Git 差异块' }}</NButton>
       <span v-if="count" class="side-note">{{ count }} 个差异块</span>
     </div>
     <NAlert v-if="error" class="notice" type="warning">{{ error }}</NAlert>
@@ -186,6 +241,20 @@ onBeforeUnmount(() => { version++; cancelHistory('file', 'diff'); destroy() })
     <div v-if="diff" class="git-diff-metadata">
       <span v-if="kindLabel[diff.left.kind]">{{ diff.left.label }} · {{ kindLabel[diff.left.kind] }}</span>
       <span v-if="kindLabel[diff.right.kind]">{{ diff.right.label }} · {{ kindLabel[diff.right.kind] }}</span>
+    </div>
+    <div v-if="openHunks" class="git-hunk-list" aria-label="按块暂存">
+      <div class="actions">
+        <NSpin v-if="hunkBusy" size="small" />
+        <NButton size="tiny" :disabled="!hunkAllowed || hunkBusy" @click="loadHunks">重新读取差异块</NButton>
+      </div>
+      <NAlert v-if="hunkError" type="warning">{{ hunkError }}</NAlert>
+      <div v-for="chunk in hunks?.rows" :key="chunk.number" class="git-hunk">
+        <details>
+          <summary>{{ chunk.title }}</summary>
+          <pre>{{ chunk.preview }}</pre>
+        </details>
+        <NButton size="tiny" :disabled="!hunkAllowed || !!git.action.value" @click="applyHunk(chunk)">{{ hunkLabel }}</NButton>
+      </div>
     </div>
     <div ref="host" class="git-diff-host" />
   </section>

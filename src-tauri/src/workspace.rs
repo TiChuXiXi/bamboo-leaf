@@ -1,5 +1,5 @@
 // Bind native folder selection to a window and keep document commands inside that scope.
-use crate::{files, git, history, local_tools, search, settings, watch};
+use crate::{files, git, git_resolution, history, local_tools, search, settings, watch};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -651,13 +651,19 @@ async fn git_task<T: Send + 'static>(
     task: impl FnOnce(&git::Repository) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let label = window.label().to_owned();
+    // A mutation can emit watcher events before the follow-up status and conflict reads start.
+    // Queue these scoped requests without occupying a blocking thread or exceeding the Git budget.
+    let permit = app
+        .state::<Sessions>()
+        .git_limit
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| "local_io_busy")?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _permit = permit;
         let sessions = app.state::<Sessions>();
         let root = sessions.root(&label).ok_or("workspace_required")?;
-        let _permit = sessions
-            .git_limit
-            .try_acquire()
-            .map_err(|_| "local_io_busy")?;
         let repository = git::identify(&root, &repo)?;
         let lock = {
             let mut locks = sessions.git_locks.lock().expect("git lock registry");
@@ -725,6 +731,20 @@ pub async fn git_diff(
 ) -> Result<git::Diff, String> {
     git_task(window, app, repo, move |repository| {
         git::diff(repository, &path, &mode, encoding.as_deref())
+    })
+    .await
+}
+
+/// Reads advanced repository data with the existing window scope and shared Git task budget.
+#[tauri::command]
+pub async fn git_advanced_read(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    request: git_resolution::Read,
+) -> Result<git_resolution::ResultData, String> {
+    git_task(window, app, repo, move |repository| {
+        git_resolution::read(repository, &request)
     })
     .await
 }

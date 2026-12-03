@@ -1,6 +1,7 @@
 // Coordinate repository selection, scoped status/Diff and observable Git actions per window.
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import type { AdvancedAction, AdvancedOptions } from './git-advanced'
 
 export interface Repository { id: string; root: string; writable: boolean }
 export interface Change {
@@ -38,7 +39,7 @@ export interface Comparison { left: DiffSide; right: DiffSide }
 export type DiffMode = 'working' | 'index' | 'total'
 export interface DiffTarget { path: string; mode: DiffMode }
 export type GitAction = 'stage' | 'unstage' | 'commit' | 'amend' | 'commit_push' | 'discard' | 'remove_untracked' |
-  'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push'
+  'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push' | AdvancedAction
 interface Action {
   kind: GitAction
   id: number
@@ -50,6 +51,7 @@ interface Action {
   remote?: string
   version?: string
   confirmed?: boolean
+  options?: AdvancedOptions
 }
 interface Outcome { committed: string | null; pushed: boolean; pushError: string | null }
 
@@ -85,6 +87,25 @@ const messages: Record<string, string> = {
   tool_output_limit: 'Git 输出超过读取上限。',
   tool_timeout: 'Git 操作超时，请刷新核对实际状态。',
   local_io_busy: '本地任务较多，请稍后重试。',
+  git_operation_required: '当前仓库没有可继续或中止的 Git 操作。',
+  git_operation_unsupported: '此操作需要使用系统 Git 处理。',
+  git_mainline_required: '合并提交需要明确主线父提交的序号。',
+  git_advanced_output: '无法读取完整的高级 Git 状态。',
+  git_stash_changed: 'Stash 条目已变化，请重新选择。',
+  git_stash_empty: '当前没有符合所选范围的改动。',
+  git_ref_invalid: '引用名称无效。',
+  git_remote_url_invalid: '请输入标准 Git 地址或绝对路径。凭据请由系统 Git 管理。',
+  git_remote_lease_required: '缺少与已确认版本一致的远程跟踪引用，请先 Fetch 并复核。',
+  git_remote_lease_changed: '服务器引用与已确认的租约不同。Git 已拒绝更新。',
+  git_conflict_changed: '三方索引已变化，请重新读取。',
+  git_conflict_special_type: '该冲突涉及子模块、链接或特殊类型，请使用系统 Git 处理。',
+  git_conflict_text_required: '请提交有效文本并处理保留的冲突标记。',
+  git_resolution_written: '工作区结果已写入，暂存未能确认成功。请核对工作区与索引。',
+  git_hunk_changed: '差异块已变化，请重新查看后再操作。',
+  git_hunk_filter: '此文件配置了 Git 内容转换。请使用整文件暂存。',
+  git_hunk_unavailable: '当前比较无法按块处理。普通修改文本可使用按块暂存。',
+  git_confirmation_required: '该操作需要先确认目标。',
+  git_history_revision: '请选择有效引用或输入完整提交 ID。',
 }
 
 /** Returns a readable diagnostic for a classified native Git error. */
@@ -112,6 +133,7 @@ export function useGitWorkspace() {
   let activeId = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending = false
+  let retries = 0
 
   /** Replaces status and refs only for the active repository's latest request. */
   async function refresh() {
@@ -130,11 +152,21 @@ export function useGitWorkspace() {
         snapshot.value = status
         refs.value = branches
         error.value = ''
+        retries = 0
       }
     } catch (failed) {
       if (serial === epoch) {
-        error.value = gitError(failed)
-        snapshot.value = undefined
+        const code = String(failed)
+        // An operation and its notifications can briefly fill the shared native I/O slots.
+        // Keep the last reviewed state and retry after the queued Git reads settle.
+        if ((code === 'local_io_busy' || code === 'git_stale_snapshot') && retries < 4) {
+          retries++
+          pending = true
+        } else {
+          retries = 0
+          error.value = gitError(failed)
+          snapshot.value = undefined
+        }
       }
     } finally {
       if (serial === epoch) {
@@ -157,6 +189,7 @@ export function useGitWorkspace() {
       repo.value = id
       epoch++
       loading.value = false
+      retries = 0
       snapshot.value = undefined
       refs.value = undefined
     }

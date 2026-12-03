@@ -151,3 +151,25 @@ button { font: inherit; }
 .blame-row > * { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
 .blame-row > :first-child { color: var(--muted); }
 .blame-row .blame-author { justify-content: start; }
+
+/* Lay out the advanced controls, bounded patch previews and three real conflict stages. */
+.git-advanced-dialog { width: min(870px, 94vw); }
+.git-conflict-dialog { width: min(1040px, 96vw); }
+.git-advanced-dialog .n-card__content, .git-conflict-dialog .n-card__content { max-height: min(81vh, 900px); overflow: auto; }
+.advanced-group { display: grid; gap: 7px; padding-block: 7px; min-width: 0; }
+.advanced-group > .actions { flex-wrap: wrap; }
+.advanced-group .n-input-number { max-width: 190px; }
+.advanced-list { display: grid; gap: 3px; max-height: 28vh; overflow: auto; align-content: start; }
+.advanced-list .n-button { justify-content: start; }
+.git-advanced-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.remote-address { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.conflict-sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; min-width: 0; margin-block: 9px; }
+.conflict-side { min-width: 0; overflow: hidden; display: grid; align-content: start; gap: 3px; }
+.conflict-side pre { border: 1px solid var(--border, currentColor); border-radius: 4px; min-height: 84px; max-height: 26vh; overflow: auto; margin: 0; padding: 6px; font: 12px var(--mono, Consolas, monospace); }
+.git-conflict-dialog .git-diff { min-height: 48vh; height: 56vh; margin-top: 8px; }
+.git-hunk-list { max-height: 32vh; flex-shrink: 0; overflow: auto; border-bottom: 1px solid var(--border); padding: 4px 8px; }
+.git-hunk { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; padding: 3px 0; }
+.git-hunk pre { max-height: 150px; overflow: auto; color: var(--text); background: var(--editor); }
+@media (max-width: 740px) {
+  .git-advanced-grid, .conflict-sides { grid-template-columns: minmax(0, 1fr); }
+}

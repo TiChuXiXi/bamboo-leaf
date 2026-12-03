@@ -29,6 +29,8 @@ const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiff = defineAsyncComponent(() => import('./GitDiff.vue'))
 const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
+const GitAdvanced = defineAsyncComponent(() => import('./GitAdvanced.vue'))
+const GitConflict = defineAsyncComponent(() => import('./GitConflict.vue'))
 const BlameDialog = defineAsyncComponent(() => import('./BlameDialog.vue'))
 const git = useGitWorkspace()
 const gitVisible = ref(false)
@@ -40,6 +42,10 @@ const historyGeneration = ref(0)
 const blameMode = ref('line')
 const blameDialog = ref(false)
 let historyNonce = 0
+const advancedOpen = ref(false)
+const advancedSource = ref<string>()
+const conflictPath = ref<string>()
+const conflictDirty = ref(false)
 const gitRepo = git.repo
 const gitSnapshot = git.snapshot
 const gitChosen = git.chosen
@@ -206,6 +212,34 @@ async function showFileHistory(path?: string, oid?: string, original?: string | 
   blameDialog.value = false
   historyTarget.value = { path: original ?? gitPath, oid, nonce: ++historyNonce }
   historyVisible.value = true
+}
+
+/** Opens advanced Git for this repository with an optional previously selected commit. */
+function openAdvanced(source?: string) {
+  if (gitRepo.value === null) return
+  advancedSource.value = source
+  advancedOpen.value = true
+}
+
+/** Opens one real unmerged path. The conflict modal owns its editable result buffer. */
+function openConflict(path: string) {
+  if (gitRepo.value === null) return
+  advancedOpen.value = false
+  conflictDirty.value = false
+  conflictPath.value = path
+}
+
+/** Returns to the advanced controls after resolving or closing a conflict. */
+function closeConflict() {
+  conflictPath.value = undefined
+  conflictDirty.value = false
+  openAdvanced()
+}
+
+/** Opens a stash comparison and returns focus to the central read-only Diff. */
+function openStashDiff(revision: RevisionDiff) {
+  advancedOpen.value = false
+  showRevision(revision)
 }
 
 /** Opens historical data in the central pane while preserving all live editor tabs. */
@@ -527,6 +561,7 @@ async function closeWindow() {
     if (git.action.value && !(await confirmAction('关闭窗口将取消正在运行的 Git 任务。请重新打开仓库核对已发生的变更。'))) return
     if (git.action.value) git.cancel()
     if (tabs.value.some(tab => tab.saving)) { status.value = '请等文件保存完成。'; return }
+    if (conflictDirty.value && !(await confirmAction('关闭窗口并放弃当前未经保存的冲突解决草稿？'))) return
     if (tabs.value.some(tab => tab.dirty) && !(await confirmAction('关闭窗口并放弃未保存的改动？'))) return
     await persist()
     await recoverable(true)
@@ -621,6 +656,7 @@ onBeforeUnmount(() => {
           <NButton v-if="gitRepo !== null" size="small" quaternary title="Git 历史" aria-label="Git 历史" @click="toggleHistory">
             <template #icon><NIcon :component="History" /></template>
           </NButton>
+          <NButton v-if="gitRepo !== null" size="small" quaternary @click="openAdvanced()">高级 Git</NButton>
           <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
         </template>
         <NSelect v-model:value="appearance" class="appearance" size="small" aria-label="主题" :options="appearanceOptions" />
@@ -635,7 +671,7 @@ onBeforeUnmount(() => {
           <template #1>
             <SearchPanel v-if="search && !sidebarHidden" :directory="searchScope" @result="showHit" />
             <GitPanel v-else-if="gitVisible && !sidebarHidden" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
-              :confirm="confirmAction" @diff="showDiff" @open="choose" />
+              :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" />
             <aside v-else-if="!sidebarHidden" class="files" aria-label="项目文件">
               <div class="file-controls">
                 <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件" />
@@ -721,7 +757,7 @@ onBeforeUnmount(() => {
           :generation="historyGeneration" @close="blameDialog = false" @select="(oid, original) => showFileHistory(undefined, oid, original)" />
         <GitHistory v-if="historyVisible && gitRepo !== null" :repo="gitRepo" :target="historyTarget"
           :generation="historyGeneration" :palette-version="appearance" @close="historyVisible = false"
-          @diff="showRevision" @back="closeDiff" />
+          @diff="showRevision" @back="closeDiff" @manage="openAdvanced" />
       </main>
 
       <main v-else class="launcher">
@@ -757,6 +793,12 @@ onBeforeUnmount(() => {
           {{ current.info.bom ? ' · BOM' : '' }} · {{ current.info.eol }}
         </NButton>
       </footer>
+
+      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="styles" :git="git" :dirty="dirtyPaths" :source="advancedSource"
+        :generation="historyGeneration" :confirm="confirmAction" @close="advancedOpen = false"
+        @diff="openStashDiff" @conflict="openConflict" />
+      <GitConflict v-if="conflictPath && gitRepo !== null" :style="styles" :git="git" :path="conflictPath" :dirty="dirtyPaths"
+        :path-for="projectGitPath" :confirm="confirmAction" @close="closeConflict" @dirty="value => conflictDirty = value" />
 
       <NModal v-model:show="compareDialog" preset="card" title="磁盘版本与本地缓冲" class="compare-dialog">
         <div class="compare-columns">

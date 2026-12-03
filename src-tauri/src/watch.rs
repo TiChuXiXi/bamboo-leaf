@@ -144,7 +144,19 @@ pub fn start_git(
                     matches!(
                         first,
                         Some(
-                            "HEAD" | "index" | "packed-refs" | "FETCH_HEAD" | "MERGE_HEAD" | "refs"
+                            "HEAD"
+                                | "index"
+                                | "packed-refs"
+                                | "config"
+                                | "FETCH_HEAD"
+                                | "MERGE_HEAD"
+                                | "CHERRY_PICK_HEAD"
+                                | "REVERT_HEAD"
+                                | "REBASE_HEAD"
+                                | "rebase-merge"
+                                | "rebase-apply"
+                                | "sequencer"
+                                | "refs"
                         )
                     )
                 })

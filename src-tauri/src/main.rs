@@ -1,10 +1,12 @@
 // Start the local desktop application and release session mappings when windows close.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod advanced_git;
 mod drafts;
 mod encoding;
 mod files;
 mod git;
+mod git_resolution;
 mod history;
 mod local_tools;
 mod search;
@@ -49,6 +51,7 @@ fn main() {
             git_snapshot,
             git_refs,
             git_diff,
+            git_advanced_read,
             git_history,
             git_history_cancel,
             git_action,

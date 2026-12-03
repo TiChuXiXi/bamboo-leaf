@@ -2,6 +2,7 @@
 // Display live repository changes as separate working and index groups and request reviewed writes.
 import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NCheckbox, NInput, NSelect } from 'naive-ui'
+import { advancedLabels } from './git-advanced'
 import type { Change, DiffTarget, GitAction, GitWorkspace } from './git-workspace'
 
 const props = defineProps<{
@@ -10,7 +11,7 @@ const props = defineProps<{
   confirm: (message: string) => Promise<boolean>
   pathFor: (path: string) => string | null
 }>()
-const emit = defineEmits<{ diff: [target: DiffTarget]; open: [path: string] }>()
+const emit = defineEmits<{ diff: [target: DiffTarget]; open: [path: string]; advanced: []; conflict: [path: string] }>()
 const { repos, repo, chosen, snapshot, refs, loading, ignored, error, notice, action } = props.git
 const workPicked = ref<string[]>([])
 const indexPicked = ref<string[]>([])
@@ -29,7 +30,7 @@ const groups = computed(() => {
   ] as const
 })
 const staged = computed(() => groups.value[1].rows)
-const writable = computed(() => snapshot.value?.writable === true && !action.value && !loading.value)
+const writable = computed(() => snapshot.value?.writable === true && !action.value && !loading.value && !snapshot.value?.operation)
 const repoOptions = computed(() => repos.value.map(entry => ({
   label: entry.id || entry.root,
   value: entry.id,
@@ -42,6 +43,7 @@ const branchOptions = computed(() => localBranches.value.map(entry => ({
 const remotes = computed(() => (refs.value?.remotes ?? []).map(name => ({ label: name, value: name })))
 const allRemoteBranches = computed(() => (refs.value?.branches ?? []).filter(entry => entry.remote))
 const actionName: Record<GitAction, string> = {
+  ...advancedLabels,
   stage: '暂存', unstage: '取消暂存', commit: '提交', amend: '修订提交', commit_push: '提交并推送',
   discard: '恢复工作区', remove_untracked: '移到回收站', branch_create: '创建分支', branch_switch: '切换分支',
   branch_delete: '安全删除分支', branch_rename: '重命名分支', fetch: '获取', pull: '快进拉取', push: '推送',
@@ -69,7 +71,8 @@ function choose(path: string, group: string, checked: boolean) {
 
 /** Opens a comparison for a supported row. Conflict rows retain their explicit conflict status. */
 function compare(row: Change, group: string) {
-  if (group === 'conflict' || group === 'ignored') {
+  if (group === 'conflict') { emit('conflict', row.path); return }
+  if (group === 'ignored') {
     const path = props.pathFor(row.path)
     if (path) emit('open', path)
     return
@@ -133,6 +136,7 @@ async function branchAction(kind: GitAction) {
       <div class="actions">
         <NButton quaternary size="tiny" @click="git.discover()">查找仓库</NButton>
         <NButton quaternary size="tiny" :loading="loading" @click="git.refresh()">刷新 Git</NButton>
+        <NButton v-if="repo !== null" quaternary size="tiny" @click="emit('advanced')">高级 Git</NButton>
         <NCheckbox v-model:checked="ignored" size="small" @update:checked="git.refresh()">忽略项</NCheckbox>
       </div>
       <NAlert v-if="error || notice" :type="error ? 'warning' : 'info'" role="status">{{ error || notice }}</NAlert>

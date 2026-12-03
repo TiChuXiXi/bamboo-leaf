@@ -7,7 +7,7 @@ Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代
 最终目的是**打造一个面向个人 AI 辅助开发工作流、低资源占用、可高度定制的 Windows 本地代码工作台，使用户无需再为了阅读编辑代码、审阅变更和管理 Git 版本而打开重型 IDEA**。重点是本地 NTFS 和常见 Windows 路径；网络盘可明确降级，不作为 V1.0 强制性能场景。既能服务 Java/Spring Boot、Vue 等代码项目和多仓库父目录，也能打开无 Git 的目录。依据：[设计 §1](docs/design/CODE_WORKSPACE_DESIGN.md#1-项目背景价值与最终目标)、[§2](docs/design/CODE_WORKSPACE_DESIGN.md#2-产品边界原则与优先级)、[§13](docs/design/CODE_WORKSPACE_DESIGN.md#13-最终目的)。
 
 - **已确认的设计：** 产品规划、总体架构、16 个模块的详细设计、技术选型、分阶段计划和验收标准均以 V1.0 设计为基线。
-- **实际开发：** M0 工程集成提交为 `951edb8`，M1 基础工作台提交为 `c391ee8`，M2 Git 工作区提交为 `cdd71ef`。M3 交付 Git 历史图、文件历史和行级归因。查看[启动与构建](README.md)、[任务索引](.project-memory/tasks/index.md)及 [M3 交付报告](docs/acceptance/M3.md)。
+- **实际开发：** M0 为 `951edb8`，M1 为 `c391ee8`，M2 为 `cdd71ef`，M3 为 `0fcb7d7`。M4 接入高级 Git、Stash、真实三方冲突和按块暂存。查看[启动与构建](README.md)、[任务索引](.project-memory/tasks/index.md)及 [M4 交付报告](docs/acceptance/M4.md)。
 
 ## 领域语言
 
@@ -52,6 +52,8 @@ Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代
 - **M2 实现入口。** [Git 仓库、状态与原生写入](src-tauri/src/git.rs)、[Git 与 ripgrep 进程](src-tauri/src/local_tools.rs)、[Git 窗口状态](src/git-workspace.ts)、[变更面板](src/GitPanel.vue)、[只读 Diff](src/GitDiff.vue)、[隔离桌面验收](scripts/test-m2-desktop.mjs)与 [M2 实现决定](docs/adr/0003-m2-git.md)。
 
 - **M3 实现入口。** [Git 历史与行归因读取](src-tauri/src/history.rs)、[历史与提交详情](src/GitHistory.vue)、[Canvas 通道与父节点](src/history-graph.ts)、[行归因缓存](src/blame.ts)、[Windows 压力用例](scripts/test-m3-desktop.mjs)及 [M3 实现决定](docs/adr/0004-m3-history.md)。
+
+- **M4 实现入口。** [高级操作与远程保护](src-tauri/src/advanced_git.rs)、[真实冲突阶段与补丁](src-tauri/src/git_resolution.rs)、[高级 Git](src/GitAdvanced.vue)、[三方冲突](src/GitConflict.vue)、[共享 Diff](src/GitDiff.vue)、[Windows 验证](scripts/test-m4-desktop.mjs)及 [M4 实现决定](docs/adr/0005-m4-advanced-git.md)。
 
 ## 模块索引
 

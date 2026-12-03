@@ -203,7 +203,11 @@ fn require_oid(oid: &str) -> Result<(), String> {
 }
 
 /// Resolves an exact object or displayed ref to a full commit ID without invoking revision expressions from IPC.
-fn resolve(repo: &Repository, value: &str, cancel: &AtomicBool) -> Result<String, String> {
+pub(crate) fn resolve(
+    repo: &Repository,
+    value: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let named_ref = ["refs/heads/", "refs/remotes/", "refs/tags/"]
         .iter()
         .any(|prefix| value.starts_with(prefix));

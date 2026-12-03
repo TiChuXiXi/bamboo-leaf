@@ -8,7 +8,7 @@ import { createGraph, drawGraph, ROW_HEIGHT } from './history-graph'
 import type { GraphRow } from './history-graph'
 
 const props = defineProps<{ repo: string; generation: number; paletteVersion: string; target?: FileHistoryTarget }>()
-const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: [] }>()
+const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; manage: [oid: string] }>()
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
 const references = ref<string[]>([])
@@ -388,6 +388,7 @@ onBeforeUnmount(() => {
             <pre class="history-message">{{ detail.message }}</pre>
             <div class="history-toolbar">
               <NButton size="tiny" quaternary @click="copyHash">复制 Hash</NButton>
+              <NButton size="tiny" quaternary @click="emit('manage', detail.commit.oid)">对该提交执行 Git 操作</NButton>
               <NButton size="tiny" quaternary @click="setEndpoint('left')">设为左侧</NButton>
               <NButton size="tiny" quaternary @click="setEndpoint('right')">设为右侧</NButton>
               <NButton v-if="selectionPath || preferredChange" size="tiny" quaternary @click="openSnapshot">查看文件快照</NButton>

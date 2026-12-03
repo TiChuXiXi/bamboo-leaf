@@ -32,7 +32,7 @@ pub(crate) const BLOB_LIMIT: u64 = 512 * 1024;
 pub struct Repository {
     pub(crate) root: PathBuf,
     pub(crate) scope: PathBuf,
-    git_dir: PathBuf,
+    pub(crate) git_dir: PathBuf,
     index: PathBuf,
     pub common_dir: PathBuf,
 }
@@ -65,7 +65,7 @@ pub struct Row {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub head: Option<String>,
-    branch: Option<String>,
+    pub(crate) branch: Option<String>,
     upstream: Option<String>,
     ahead: Option<u32>,
     behind: Option<u32>,
@@ -112,18 +112,20 @@ pub struct Diff {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Action {
-    kind: String,
+    pub(crate) kind: String,
     pub id: u32,
     stamp: Option<String>,
     #[serde(default)]
-    paths: Vec<String>,
-    message: Option<String>,
-    target: Option<String>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) target: Option<String>,
     renamed: Option<String>,
-    remote: Option<String>,
-    version: Option<String>,
+    pub(crate) remote: Option<String>,
+    pub(crate) version: Option<String>,
     #[serde(default)]
-    confirmed: bool,
+    pub(crate) confirmed: bool,
+    #[serde(default)]
+    pub(crate) options: crate::advanced_git::Options,
 }
 
 #[derive(Serialize)]
@@ -146,11 +148,18 @@ fn failure(args: &[&str], error: &[u8]) -> String {
         || text.contains("could not read username")
     {
         "git_authentication_failed"
+    } else if text.contains("stale info") {
+        "git_remote_lease_changed"
     } else if text.contains("non-fast-forward")
         || text.contains("not possible to fast-forward")
         || text.contains("fetch first")
     {
         "git_non_fast_forward"
+    } else if text.contains("would be overwritten")
+        || text.contains("not uptodate")
+        || text.contains("not up to date")
+    {
+        "git_dirty_worktree"
     } else if text.contains("not fully merged") {
         "git_branch_unmerged"
     } else if text.contains("already checked out") || text.contains("used by worktree") {
@@ -176,6 +185,16 @@ pub(crate) fn command(
     let (ok, stdout, stderr) = local_tools::git(repo, args, limit, cancel, index)?;
     if ok {
         Ok(stdout)
+    } else if args.contains(&"push") && String::from_utf8_lossy(&stdout).contains("(stale info)") {
+        Err("git_remote_lease_changed".into())
+    } else if args.iter().any(|arg| {
+        matches!(
+            *arg,
+            "merge" | "rebase" | "cherry-pick" | "revert" | "stash"
+        )
+    }) && String::from_utf8_lossy(&stdout).contains("CONFLICT (")
+    {
+        Err("git_conflict".into())
     } else {
         Err(failure(args, &stderr))
     }
@@ -479,22 +498,69 @@ fn read_status(repo: &Repository, ignored: bool) -> Result<(Status, Vec<u8>), St
     let mut result = parse(&data)?;
     let mut version = data;
     version.extend_from_slice(&Sha256::digest(&before));
+    result.operation = operation_state(repo);
+    if let Some(operation) = result.operation {
+        version.extend_from_slice(operation.as_bytes());
+        // A replay can advance to another original commit while HEAD and porcelain stay the same.
+        for marker in [
+            "MERGE_HEAD",
+            "REBASE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge/msgnum",
+            "rebase-apply/next",
+            "sequencer/todo",
+        ] {
+            if let Ok(file) = fs::File::open(repo.git_dir.join(marker)) {
+                let mut bytes = Vec::new();
+                if file.take(16 * 1024).read_to_end(&mut bytes).is_ok() {
+                    version.extend_from_slice(&Sha256::digest(bytes));
+                }
+            }
+        }
+    }
     result.stamp = if ignored {
         read_status(repo, false)?.0.stamp
     } else {
         fingerprint(&version)
     };
     result.writable = repo.root == repo.scope && !result.limited;
-    result.operation = [
-        ("MERGE_HEAD", "merge"),
+    Ok((result, before))
+}
+
+/// Identifies native operation markers. Rebase markers take precedence over replayed commits.
+fn operation_state(repo: &Repository) -> Option<&'static str> {
+    let has = |path| repo.git_dir.join(path).exists();
+    if has("rebase-apply/applying") {
+        return Some("am");
+    }
+    for (marker, operation) in [
         ("rebase-merge", "rebase"),
         ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
         ("CHERRY_PICK_HEAD", "cherry-pick"),
         ("REVERT_HEAD", "revert"),
-    ]
-    .into_iter()
-    .find_map(|(path, label)| repo.git_dir.join(path).exists().then_some(label));
-    Ok((result, before))
+    ] {
+        if has(marker) {
+            return Some(operation);
+        }
+    }
+    if has("sequencer/todo") {
+        use std::io::BufRead as _;
+        let todo = fs::File::open(repo.git_dir.join("sequencer/todo")).ok()?;
+        let line = std::io::BufReader::new(todo.take(4096))
+            .lines()
+            .next()?
+            .ok()?;
+        return Some(if line.starts_with("revert ") {
+            "revert"
+        } else if line.starts_with("pick ") {
+            "cherry-pick"
+        } else {
+            "sequencer"
+        });
+    }
+    None
 }
 
 /// Returns a status snapshot for the selected worktree or its read-only subtree.
@@ -813,6 +879,44 @@ pub(crate) fn head(repo: &Repository) -> Result<Option<String>, String> {
     Ok(Some(oid.into()))
 }
 
+/// Applies a reviewed mutation to a private index and publishes atomically under Git's real lock.
+pub(crate) fn update_index(
+    repo: &Repository,
+    approved: &Status,
+    index: &[u8],
+    task: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if index.is_empty() {
+        return Err("git_index_unavailable".into());
+    }
+    let path = &repo.index;
+    let mut lock = IndexLock::acquire(path)?;
+    let (latest, current) = read_status(repo, false)?;
+    if latest.stamp != approved.stamp || current != index {
+        return Err("git_stale_snapshot".into());
+    }
+    let mut alternate =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("git_index_unavailable")?)
+            .map_err(|_| "git_index_unavailable")?;
+    alternate
+        .write_all(index)
+        .and_then(|_| alternate.as_file().sync_all())
+        .map_err(|_| "git_index_unavailable")?;
+    let alternate = alternate.into_temp_path();
+    task(&alternate)?;
+    if head(repo)? != approved.head {
+        return Err("git_stale_snapshot".into());
+    }
+    let final_index = index_data(&alternate)?;
+    if final_index.is_empty() {
+        return Err("git_index_update_failed".into());
+    }
+    if final_index != index {
+        lock.publish(path, &final_index)?;
+    }
+    Ok(())
+}
+
 /// Performs a confirmed commit using an exact reviewed copy of the index. On success Git
 /// supplies the new HEAD and hook changes in the alternate index are published to the real index.
 fn reviewed_commit(
@@ -938,7 +1042,7 @@ fn selected_paths(
 }
 
 /// Checks a local branch name with Git. Rejects option-like and checkout shorthand values.
-fn branch_name(repo: &Repository, name: &str) -> Result<(), String> {
+pub(crate) fn branch_name(repo: &Repository, name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.starts_with('-')
         || name.contains('\0')
@@ -959,7 +1063,10 @@ fn branch_name(repo: &Repository, name: &str) -> Result<(), String> {
 }
 
 /// Returns the current local branch's configured upstream remote and full remote ref, if present.
-fn upstream(repo: &Repository, branch: &str) -> Result<Option<(String, String)>, String> {
+pub(crate) fn upstream(
+    repo: &Repository,
+    branch: &str,
+) -> Result<Option<(String, String)>, String> {
     let name = format!("refs/heads/{branch}");
     let output = command(
         &repo.root,
@@ -987,7 +1094,7 @@ fn upstream(repo: &Repository, branch: &str) -> Result<Option<(String, String)>,
 }
 
 /// Verifies a selected remote name against Git's actual remotes, without reading its URL.
-fn remote_name(repo: &Repository, name: &str) -> Result<(), String> {
+pub(crate) fn remote_name(repo: &Repository, name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.starts_with('-')
         || !refs(repo)?.remotes.iter().any(|remote| remote == name)
@@ -1040,7 +1147,13 @@ pub fn mutate(
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err("git_cancelled".into());
     }
-    if snapshot.operation.is_some() && !matches!(request.kind.as_str(), "fetch") {
+    let kind = request.kind.as_str();
+    if snapshot.operation.is_some()
+        && !matches!(
+            kind,
+            "fetch" | "advanced_continue" | "advanced_abort" | "advanced_skip" | "resolve_conflict"
+        )
+    {
         return Err("git_operation_in_progress".into());
     }
     let mut outcome = Outcome {
@@ -1139,7 +1252,13 @@ pub fn mutate(
             branch_name(repo, target)?;
             let mut args = match request.kind.as_str() {
                 "branch_create" => vec!["branch", "--", target],
-                "branch_switch" if clean => vec!["switch", "--no-guess", "--", target],
+                "branch_switch" if clean => vec![
+                    "switch",
+                    "--no-guess",
+                    "--no-overwrite-ignore",
+                    "--",
+                    target,
+                ],
                 "branch_switch" => return Err("git_dirty_worktree".into()),
                 "branch_delete" if request.confirmed => vec!["branch", "-d", "--", target],
                 "branch_delete" => return Err("git_confirmation_required".into()),
@@ -1192,7 +1311,11 @@ pub fn mutate(
             push(repo, &snapshot, request.remote.as_deref(), cancel)?;
             outcome.pushed = true;
         }
-        _ => return Err("invalid_git_action".into()),
+        "hunk" => crate::git_resolution::apply_hunk(repo, &snapshot, &index, request)?,
+        "resolve_conflict" => {
+            crate::git_resolution::resolve(repo, &snapshot, &index, request, cancel)?
+        }
+        _ => outcome.pushed = crate::advanced_git::mutate(repo, &snapshot, request, cancel)?,
     }
     Ok(outcome)
 }
@@ -1227,6 +1350,7 @@ mod tests {
             remote: remote.map(str::to_owned),
             version: None,
             confirmed: true,
+            options: Default::default(),
         };
         mutate(repo, &request, &AtomicBool::new(false), 0)
     }
@@ -1336,6 +1460,7 @@ mod tests {
             remote: None,
             version: work.right.version,
             confirmed: true,
+            options: Default::default(),
         };
         fs::write(root.join("中文 A.txt"), b"new external data\n").unwrap();
         assert!(
