@@ -1,5 +1,5 @@
 // Bind native folder selection to a window and keep document commands inside that scope.
-use crate::{files, local_tools, search, settings, watch};
+use crate::{files, git, local_tools, search, settings, watch};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -7,7 +7,7 @@ use std::{
     os::windows::{ffi::OsStringExt, io::AsRawHandle},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -29,6 +29,11 @@ pub struct Sessions {
     writes: Mutex<()>,
     search_limit: Semaphore,
     startup_error: Mutex<Option<String>>,
+    git_limit: Semaphore,
+    git_locks: Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
+    git_actions: Mutex<HashMap<String, (u32, Arc<AtomicBool>)>>,
+    git_watches: Mutex<HashMap<String, notify::RecommendedWatcher>>,
+    git_watch_revision: Mutex<HashMap<String, u32>>,
 }
 
 impl Default for Sessions {
@@ -44,6 +49,11 @@ impl Default for Sessions {
             writes: Mutex::default(),
             search_limit: Semaphore::new(3),
             startup_error: Mutex::default(),
+            git_limit: Semaphore::new(4),
+            git_locks: Mutex::default(),
+            git_actions: Mutex::default(),
+            git_watches: Mutex::default(),
+            git_watch_revision: Mutex::default(),
         }
     }
 }
@@ -53,6 +63,22 @@ impl Sessions {
     pub fn remove(&self, label: &str) {
         self.roots.lock().expect("sessions mutex").remove(label);
         self.watchers.lock().expect("watch mutex").remove(label);
+        self.git_watch_revision
+            .lock()
+            .expect("git watch revision")
+            .remove(label);
+        self.git_watches
+            .lock()
+            .expect("git watch mutex")
+            .remove(label);
+        if let Some((_, cancel)) = self
+            .git_actions
+            .lock()
+            .expect("git actions mutex")
+            .remove(label)
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if let Some((_, cancel)) = self.searches.lock().expect("search mutex").remove(label) {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -598,6 +624,186 @@ pub async fn save_drafts(
     let data = app.clone();
     scoped(window, app, move |root, _| {
         crate::drafts::store(&data, &display_path(root), drafts)
+    })
+    .await
+}
+
+/// Resolves the caller root and runs one bounded Git task with a shared worktree/common-dir lock.
+async fn git_task<T: Send + 'static>(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    task: impl FnOnce(&git::Repository) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = app.state::<Sessions>();
+        let root = sessions.root(&label).ok_or("workspace_required")?;
+        let _permit = sessions
+            .git_limit
+            .try_acquire()
+            .map_err(|_| "local_io_busy")?;
+        let repository = git::identify(&root, &repo)?;
+        let lock = {
+            let mut locks = sessions.git_locks.lock().expect("git lock registry");
+            locks.retain(|_, entry| entry.strong_count() > 0);
+            if let Some(lock) = locks.get(&repository.common_dir).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(Mutex::new(()));
+                locks.insert(repository.common_dir.clone(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        let _guard = lock.lock().expect("git repository lock");
+        if sessions.root(&label).as_ref() != Some(&root) {
+            return Err("window_closed".into());
+        }
+        task(&repository)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Lists nearby Git repo identities for this workspace. Reads directory and Git metadata.
+#[tauri::command]
+pub async fn git_repositories(
+    window: WebviewWindow,
+    app: AppHandle,
+) -> Result<Vec<git::RepoOption>, String> {
+    scoped(window, app, |root, _| git::discover(root)).await
+}
+
+/// Returns the selected repository's versioned porcelain rows.
+#[tauri::command]
+pub async fn git_snapshot(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    ignored: bool,
+) -> Result<git::Status, String> {
+    git_task(window, app, repo, move |repository| {
+        git::status(repository, ignored)
+    })
+    .await
+}
+
+/// Returns local, remote and upstream branch information for a selected repository.
+#[tauri::command]
+pub async fn git_refs(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+) -> Result<git::Refs, String> {
+    git_task(window, app, repo, git::refs).await
+}
+
+/// Returns read-only document bytes and identity for the requested current Git comparison.
+#[tauri::command]
+pub async fn git_diff(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    path: String,
+    mode: String,
+    encoding: Option<String>,
+) -> Result<git::Diff, String> {
+    git_task(window, app, repo, move |repository| {
+        git::diff(repository, &path, &mode, encoding.as_deref())
+    })
+    .await
+}
+
+/// Performs one confirmed mutation for this window. A remote failure after a successful
+/// commit is returned as a partial result rather than a failed commit.
+#[tauri::command]
+pub async fn git_action(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    request: git::Action,
+) -> Result<git::Outcome, String> {
+    let label = window.label().to_owned();
+    let id = request.id;
+    let owner = window.hwnd().map_err(|error| error.to_string())?.0 as usize;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let sessions = app.state::<Sessions>();
+        let mut actions = sessions.git_actions.lock().expect("git actions mutex");
+        if actions.contains_key(&label) {
+            return Err("git_action_running".into());
+        }
+        actions.insert(label.clone(), (id, Arc::clone(&cancel)));
+    }
+    let result = git_task(window, app.clone(), repo, move |repository| {
+        git::mutate(repository, &request, &cancel, owner)
+    })
+    .await;
+    let sessions = app.state::<Sessions>();
+    let mut actions = sessions.git_actions.lock().expect("git actions mutex");
+    if actions
+        .get(&label)
+        .is_some_and(|(current, _)| *current == id)
+    {
+        actions.remove(&label);
+    }
+    result
+}
+
+/// Cancels the exact active Git action in the calling window.
+#[tauri::command]
+pub fn git_cancel(window: WebviewWindow, app: AppHandle, id: u32) {
+    let sessions = app.state::<Sessions>();
+    let actions = sessions.git_actions.lock().expect("git actions mutex");
+    if let Some((current, flag)) = actions.get(window.label())
+        && *current == id
+    {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Watches the Git metadata locations obtained from the selected worktree. Switching
+/// repositories releases the previous registration for this window.
+#[tauri::command]
+pub async fn git_track(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    generation: u32,
+) -> Result<(), String> {
+    let label = window.label().to_owned();
+    {
+        let sessions = app.state::<Sessions>();
+        let mut revisions = sessions
+            .git_watch_revision
+            .lock()
+            .expect("git watch revision");
+        if revisions
+            .get(&label)
+            .is_some_and(|revision| *revision >= generation)
+        {
+            return Ok(());
+        }
+        revisions.insert(label.clone(), generation);
+    }
+    let data = app.clone();
+    git_task(window, app, repo, move |repository| {
+        let locations = repository.metadata_paths();
+        let owned = watch::start_git(locations, label.clone(), data.clone())?;
+        let sessions = data.state::<Sessions>();
+        let revisions = sessions
+            .git_watch_revision
+            .lock()
+            .expect("git watch revision");
+        if revisions.get(&label) != Some(&generation) {
+            return Ok(());
+        }
+        let mut watches = sessions.git_watches.lock().expect("git watch mutex");
+        if sessions.root(&label).is_none() {
+            return Err("window_closed".into());
+        }
+        watches.insert(label, owned);
+        Ok(())
     })
     .await
 }

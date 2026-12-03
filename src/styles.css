@@ -82,3 +82,31 @@ button { font: inherit; }
 .operation-dialog { width: min(440px, 90vw); }
 .compare-dialog { width: min(920px, 90vw); }
 .compare-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+
+
+.n-dialog__content { max-height: 55vh; overflow: auto; white-space: pre-wrap; }
+
+/* Git status and comparison panes share the workbench tokens and bound their scroll regions. */
+.git-panel, .git-diff { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.git-panel { background: var(--panel); }
+.git-panel-controls { display: grid; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border); }
+.git-groups { flex: 1; min-height: 80px; overflow: auto; padding: 0 8px 8px; }
+.git-group h3 { margin: 10px 0 3px; font-size: 12px; }
+.git-row { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.git-file { flex: 1; min-width: 0; justify-content: flex-start; }
+.git-file > .n-button__content { width: 100%; min-width: 0; }
+.git-kind { flex: none; padding-left: 6px; color: var(--muted); font-size: 11px; margin-left: auto; }
+.git-head, .tree-git-mark { color: var(--accent); }
+.tree-git-mark { padding-left: 5px; font-size: 10px; }
+.git-mutations { border-top: 1px solid var(--border); border-bottom: 0; max-height: 48%; overflow: auto; }
+.git-refs[open] { display: grid; gap: 6px; }
+.git-refs summary { cursor: pointer; padding-bottom: 4px; }
+.git-diff-control { height: auto; min-height: 34px; padding-block: 3px; }
+.git-diff-mode { width: 134px; }
+.git-diff-codec { width: 106px; }
+.git-diff-host { min-height: 0; flex: 1; overflow: auto; }
+.git-diff-host > .cm-editor, .git-diff-host > .cm-mergeView { min-height: 100%; }
+.git-diff-identities { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--border); }
+.git-diff-identities span { min-width: 0; padding: 5px 12px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.git-diff-metadata { display: flex; gap: 8px; padding: 0 12px; color: var(--muted); }
+.git-diff-metadata:empty { display: none; }

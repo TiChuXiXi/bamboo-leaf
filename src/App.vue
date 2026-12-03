@@ -19,9 +19,28 @@ import type { FileChanges, SearchHit } from './ipc'
 import { cssTokens, naiveTokens } from './theme'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
+import { useGitWorkspace } from './git-workspace'
+import type { DiffTarget } from './git-workspace'
 
 const EditorPane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
+const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
+const GitDiff = defineAsyncComponent(() => import('./GitDiff.vue'))
+const git = useGitWorkspace()
+const gitVisible = ref(false)
+const diffTarget = ref<DiffTarget>()
+const gitRepo = git.repo
+const gitSnapshot = git.snapshot
+const gitChosen = git.chosen
+const gitCounts = computed(() => {
+  const current = gitSnapshot.value
+  if (!current) return null
+  return {
+    staged: current.changes.filter(row => !row.conflict && row.index !== '.').length,
+    unstaged: current.changes.filter(row => !row.conflict && row.worktree !== '.').length,
+    untracked: current.changes.filter(row => row.untracked).length,
+  }
+})
 const ws = useWorkspace()
 const documents = useDocuments()
 const tree = useFileTree()
@@ -49,6 +68,19 @@ const current = computed(() => documents.find(focused.value) ?? primary.value)
 const jump = ref<{ path: string; line: number; column: number; end: number; id: number }>()
 const selectedPath = computed(() => selected.value[0] ?? '')
 const selectedNode = ref<TreeOption>()
+const dirtyPaths = computed(() => tabs.value.filter(tab => tab.dirty).map(tab => tab.path))
+const gitMarks = computed(() => {
+  const labels = new Map<string, string>()
+  for (const row of gitSnapshot.value?.changes ?? []) {
+    const path = projectGitPath(row.path)
+    const original = row.original ? projectGitPath(row.original) : null
+    const state = row.conflict ? '冲突' : row.untracked ? '新增' : row.ignored ? '忽略'
+      : [row.index !== '.' ? '暂 ' + row.index : '', row.worktree !== '.' ? '工 ' + row.worktree : ''].filter(Boolean).join(' · ')
+    if (path && state) labels.set(path, state)
+    if (original && original !== path) labels.set(original, '已移动')
+  }
+  return labels
+})
 const controls = [
   { label: '新建文件', key: 'file' }, { label: '新建目录', key: 'directory' },
   { label: '移动或重命名', key: 'move' }, { label: '复制文件', key: 'copy' },
@@ -109,6 +141,47 @@ function treePrefix({ option }: { option: Record<string, unknown> }) {
   return h(NIcon, { component: option.entryKind === 'directory' ? Folder : FileText })
 }
 
+/** Maps a Git-repository-relative path into this workspace's visible tree and editor scope. */
+function projectGitPath(path: string): string | null {
+  const selected = gitChosen.value
+  const workspace = ws.snapshot?.root.replaceAll('\\', '/').replace(/\/$/, '')
+  if (!selected || !workspace) return null
+  const root = selected.root.replaceAll('\\', '/').replace(/\/$/, '')
+  if (workspace.toLowerCase() === root.toLowerCase()) return path
+  const workPrefix = workspace.toLowerCase() + '/'
+  if (root.toLowerCase().startsWith(workPrefix)) return root.slice(workPrefix.length) + '/' + path
+  const scopedPrefix = workspace.slice(root.length + 1)
+  if (workspace.toLowerCase().startsWith(root.toLowerCase() + '/') &&
+      path.toLowerCase().startsWith(scopedPrefix.toLowerCase() + '/')) return path.slice(scopedPrefix.length + 1)
+  return null
+}
+
+/** Shows index and working codes separately beside a virtual file-tree row. */
+function treeSuffix({ option }: { option: Record<string, unknown> }) {
+  if (typeof option.key !== 'string') return
+  const mark = gitMarks.value.get(option.key)
+  return mark ? h('span', { class: 'tree-git-mark', title: mark }, mark) : undefined
+}
+
+/** Opens Git comparisons without changing any of the existing editor tabs. */
+function showDiff(target: DiffTarget) {
+  diffTarget.value = target
+  gitVisible.value = true
+  search.value = false
+  sidebarHidden.value = false
+}
+
+/** Moves the comparison to a neighboring row in the same comparison group. */
+function stepDiff(direction: number) {
+  const current = diffTarget.value
+  if (!current) return
+  const changes = (gitSnapshot.value?.changes ?? []).filter(row => !row.ignored && !row.conflict &&
+    (current.mode === 'index' ? row.index !== '.' : row.worktree !== '.' || row.untracked))
+  const index = changes.findIndex(row => row.path === current.path)
+  const candidate = changes[index + direction]
+  if (candidate) showDiff({ path: candidate.path, mode: current.mode })
+}
+
 /** Records the tree selection and opens files or another page. Links remain visible with a clear error. */
 function selectTree(keys: Array<string | number>, options: Array<TreeOption | null>) {
   const node = options[0]
@@ -131,6 +204,7 @@ async function expandTree(node: TreeOption) {
 
 /** Selects path in the primary pane without destroying the other tabs' editor state. */
 async function choose(path: string, encoding?: string) {
+  diffTarget.value = undefined
   const tab = await documents.open(path, undefined, true, encoding)
   if (tab && active.value === path) focused.value = path
   return tab
@@ -140,6 +214,7 @@ async function choose(path: string, encoding?: string) {
 async function locate(path: string) {
   try {
     search.value = false
+    gitVisible.value = false
     filter.value = ''
     await tree.locate(path)
     await nextTick()
@@ -316,6 +391,7 @@ async function refresh(batch: FileChanges = { rescan: true, paths: [] }) {
 async function refreshAll() {
   await refresh()
   await ws.refresh()
+  await git.refresh()
 }
 
 /** Persists the latest bounded set of tab positions and layout without writing document content. */
@@ -325,6 +401,7 @@ function persist() {
   const value = {
     appearance: appearance.value, sidebar: parseFloat(String(sideSize.value)) || 244,
     sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
+    gitRepo: gitRepo.value,
     tabs: tabs.value.map(tab => ({
       path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
     })), expanded: expanded.value.slice(0, 128),
@@ -347,10 +424,12 @@ function recoverable(clear = false) {
 
 /** Initializes one workspace once its root is bound and restores the working layout. */
 async function initialize() {
+  let preferredGit: string | undefined
   try { await tree.load() } catch (failure) { report(failure) }
   try {
     const layout = await loadLayout()
     appearance.value = layout.appearance
+    preferredGit = layout.gitRepo ?? undefined
     sideSize.value = layout.sidebar + 'px'
     sidebarHidden.value = layout.sidebarHidden
     splitSize.value = layout.splitSize
@@ -364,6 +443,7 @@ async function initialize() {
     if (layout.second !== active.value) second.value = documents.find(layout.second ?? '')?.path ?? ''
   } catch (failure) { report(failure) }
   layoutReady = true
+  void git.discover(preferredGit)
   try { await startWatcher() } catch (failure) { status.value = '文件监听不可用。聚焦窗口或手动刷新可核对磁盘。' + errorMessage(failure) }
 }
 
@@ -372,6 +452,8 @@ async function closeWindow() {
   if (closing) return
   closing = true
   try {
+    if (git.action.value && !(await confirmAction('关闭窗口将取消正在运行的 Git 任务。请重新打开仓库核对已发生的变更。'))) return
+    if (git.action.value) git.cancel()
     if (tabs.value.some(tab => tab.saving)) { status.value = '请等文件保存完成。'; return }
     if (tabs.value.some(tab => tab.dirty) && !(await confirmAction('关闭窗口并放弃未保存的改动？'))) return
     await persist()
@@ -390,6 +472,7 @@ function keyboard(event: KeyboardEvent) {
   else if (key === 'p' || (key === 'f' && event.shiftKey)) {
     event.preventDefault()
     search.value = true
+    gitVisible.value = false
     searchScope.value = ''
   } else if (key === 'w' && current.value) { event.preventDefault(); void closeTab(current.value) }
 }
@@ -399,11 +482,13 @@ function focusedWindow() {
   if (layoutReady && Date.now() >= preventPollUntil) {
     preventPollUntil = Date.now() + 500
     void refresh()
+    git.schedule()
   }
 }
 
 watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
-watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value,
+watch(gitRepo, () => { diffTarget.value = undefined })
+watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
   if (layoutTimer) clearTimeout(layoutTimer)
@@ -419,7 +504,8 @@ onMounted(async () => {
   window.addEventListener('focus', focusedWindow)
   try {
     subscriptions = await Promise.all([
-      onFilesChanged(batch => { void refresh(batch) }),
+      onFilesChanged(batch => { void refresh(batch); git.schedule() }),
+      getCurrentWindow().listen('workspace-git-changed', () => git.schedule()),
       getCurrentWindow().onCloseRequested(event => { event.preventDefault(); void closeWindow() }),
     ])
   } catch (failure) { report(failure) }
@@ -451,8 +537,12 @@ onBeforeUnmount(() => {
             <template #icon><NIcon :component="RefreshCw" /></template>
           </NButton>
           <NButton size="small" quaternary title="搜索项目" aria-label="搜索项目"
-            @click="search = !search; sidebarHidden = false; searchScope = ''">
+            @click="search = !search; gitVisible = false; sidebarHidden = false; searchScope = ''">
             <template #icon><NIcon :component="Search" /></template>
+          </NButton>
+          <NButton size="small" quaternary title="Git 变更" aria-label="Git 变更"
+            @click="gitVisible = !gitVisible; search = false; sidebarHidden = false">
+            <template #icon><NIcon :component="GitBranch" /></template>
           </NButton>
           <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
         </template>
@@ -467,6 +557,8 @@ onBeforeUnmount(() => {
           :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
           <template #1>
             <SearchPanel v-if="search && !sidebarHidden" :directory="searchScope" @result="showHit" />
+            <GitPanel v-else-if="gitVisible && !sidebarHidden" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
+              :confirm="confirmAction" @diff="showDiff" @open="choose" />
             <aside v-else-if="!sidebarHidden" class="files" aria-label="项目文件">
               <div class="file-controls">
                 <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件" />
@@ -475,7 +567,7 @@ onBeforeUnmount(() => {
                 </NDropdown>
               </div>
               <NCheckbox v-model:checked="generated" size="small" @update:checked="tree.reset().catch(report)">显示生成目录</NCheckbox>
-              <NTree ref="treeView" block-line virtual-scroll :data="nodes" :pattern="filter" :render-prefix="treePrefix"
+              <NTree ref="treeView" block-line virtual-scroll :data="nodes" :pattern="filter" :render-prefix="treePrefix" :render-suffix="treeSuffix"
                 :expanded-keys="expanded" :selected-keys="selected" :on-load="expandTree"
                 @update:expanded-keys="(keys: Array<string | number>) => expanded = keys.map(String)"
                 @update:selected-keys="selectTree" class="project-tree" />
@@ -484,7 +576,9 @@ onBeforeUnmount(() => {
           </template>
 
           <template #2>
-            <section class="document" aria-label="文档编辑器">
+            <GitDiff v-if="diffTarget" :git="git" :target="diffTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
+              :confirm="confirmAction" @close="diffTarget = undefined" @open="choose" @step="stepDiff" />
+            <section v-else class="document" aria-label="文档编辑器">
               <div class="document-bar tab-bar" aria-label="打开的标签">
                 <div v-for="tab in tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
                   <NButton quaternary size="small" :title="tab.path" @click="choose(tab.path)">
@@ -549,7 +643,10 @@ onBeforeUnmount(() => {
 
       <footer v-if="ws.snapshot" class="status" aria-label="工作区状态">
         <NIcon :component="GitBranch" />
-        <span v-if="ws.snapshot.git.kind === 'repository'" :title="ws.snapshot.git.root">
+        <span v-if="gitCounts" :title="gitChosen?.root">
+          已暂存 {{ gitCounts.staged }} · 未暂存 {{ gitCounts.unstaged }} · 未跟踪 {{ gitCounts.untracked }}
+        </span>
+        <span v-else-if="ws.snapshot.git.kind === 'repository'" :title="ws.snapshot.git.root">
           已暂存 {{ ws.snapshot.git.staged }} · 未暂存 {{ ws.snapshot.git.unstaged }} · 未跟踪 {{ ws.snapshot.git.untracked }}
         </span>
         <span v-else-if="ws.snapshot.git.kind === 'ordinaryDirectory'">普通目录</span>

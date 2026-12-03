@@ -45,6 +45,7 @@ export interface Layout {
   sidebar: number
   sidebarHidden: boolean
   splitSize: number
+  gitRepo?: string | null
   second: string | null
   active: string | null
   tabs: TabPosition[]

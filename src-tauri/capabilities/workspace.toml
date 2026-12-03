@@ -21,4 +21,11 @@ permissions = [
   "allow-close-workspace",
   "allow-recover-drafts",
   "allow-save-drafts",
+  "allow-git-repositories",
+  "allow-git-snapshot",
+  "allow-git-refs",
+  "allow-git-diff",
+  "allow-git-action",
+  "allow-git-cancel",
+  "allow-git-track",
 ]

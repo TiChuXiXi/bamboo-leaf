@@ -19,6 +19,13 @@ fn main() {
             "close_workspace",
             "recover_drafts",
             "save_drafts",
+            "git_repositories",
+            "git_snapshot",
+            "git_refs",
+            "git_diff",
+            "git_action",
+            "git_cancel",
+            "git_track",
         ]),
     ))
     .expect("failed to generate Tauri build metadata");

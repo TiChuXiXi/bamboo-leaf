@@ -114,3 +114,66 @@ pub fn start(root: PathBuf, label: String, app: AppHandle) -> Result<Recommended
     });
     Ok(watcher)
 }
+
+/// Watches validated Git metadata directories and emits a coalesced invalidation for
+/// index, HEAD and refs changes. Dropping the returned registration shuts down the worker.
+pub fn start_git(
+    locations: Vec<PathBuf>,
+    label: String,
+    app: AppHandle,
+) -> Result<RecommendedWatcher, String> {
+    let (send, receive) = sync_channel(1);
+    let roots = locations.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        let relevant = match event {
+            Err(_) => true,
+            Ok(event) if event.need_rescan() => true,
+            Ok(event) if matches!(event.kind, EventKind::Access(_)) => false,
+            Ok(event) => event.paths.iter().any(|path| {
+                roots.iter().any(|root| {
+                    let Ok(relative) = path.strip_prefix(root) else {
+                        return false;
+                    };
+                    if relative.as_os_str().is_empty() {
+                        return true;
+                    }
+                    let first = relative
+                        .components()
+                        .next()
+                        .and_then(|part| part.as_os_str().to_str());
+                    matches!(
+                        first,
+                        Some(
+                            "HEAD" | "index" | "packed-refs" | "FETCH_HEAD" | "MERGE_HEAD" | "refs"
+                        )
+                    )
+                })
+            }),
+        };
+        if relevant {
+            let _ = send.try_send(());
+        }
+    })
+    .map_err(|_| "git_watch_unavailable")?;
+    for folder in &locations {
+        watcher
+            .watch(folder, RecursiveMode::NonRecursive)
+            .map_err(|_| "git_watch_unavailable")?;
+        let refs = folder.join("refs");
+        if refs.is_dir() {
+            watcher
+                .watch(&refs, RecursiveMode::Recursive)
+                .map_err(|_| "git_watch_unavailable")?;
+        }
+    }
+    thread::spawn(move || {
+        while receive.recv().is_ok() {
+            thread::sleep(Duration::from_millis(325));
+            if let Err(std::sync::mpsc::TryRecvError::Disconnected) = receive.try_recv() {
+                break;
+            }
+            let _ = app.emit_to(label.as_str(), "workspace-git-changed", ());
+        }
+    });
+    Ok(watcher)
+}

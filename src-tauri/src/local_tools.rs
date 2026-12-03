@@ -68,6 +68,7 @@ fn spawn_tool(
     tool: &str,
     root: &Path,
     args: &[&str],
+    index: Option<&Path>,
 ) -> Result<(std::process::Child, OwnedHandle), String> {
     // The inherited Git locator variables can redirect a scoped command outside its workspace.
     // Resolve a real executable before assigning the working directory. Relative PATH entries
@@ -98,6 +99,10 @@ fn spawn_tool(
             command.env_remove(key);
         }
     }
+    // Only the native reviewed-commit path may provide a private index.
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let job = new_tool_job()?;
     let mut child = command.spawn().map_err(|error| match error.kind() {
         ErrorKind::NotFound => "tool_unavailable".to_owned(),
@@ -115,26 +120,62 @@ fn spawn_tool(
 
 /// Runs a fixed probe and returns bounded stdout and stderr. Reaps the process and reader threads.
 fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
-    let (mut child, job) = spawn_tool(tool, root, args)?;
+    process_output(
+        tool,
+        root,
+        args,
+        RunOptions {
+            index: None,
+            cancelled: None,
+            limit: OUTPUT_LIMIT,
+            timeout: TOOL_TIMEOUT,
+        },
+    )
+}
+
+struct RunOptions<'a> {
+    index: Option<&'a Path>,
+    cancelled: Option<&'a AtomicBool>,
+    limit: u64,
+    timeout: Duration,
+}
+
+/// Returns the bounded output of a fixed command and terminates its Windows job on cancellation.
+fn process_output(
+    tool: &str,
+    root: &Path,
+    args: &[&str],
+    options: RunOptions<'_>,
+) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    let (mut child, job) = spawn_tool(tool, root, args, options.index)?;
+    let limit = options.limit;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let output = thread::spawn(move || {
         let mut bytes = Vec::new();
         stdout
-            .take(OUTPUT_LIMIT + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
     let diagnostics = thread::spawn(move || {
         let mut bytes = Vec::new();
         stderr
-            .take(OUTPUT_LIMIT + 1)
+            .take(limit + 1)
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
 
-    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let deadline = Instant::now() + options.timeout;
     let status = loop {
+        if options
+            .cancelled
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err("git_cancelled".into());
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
@@ -154,10 +195,78 @@ fn run(tool: &str, root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>, Vec<u8>
     let status = status?;
     let stdout = stdout.map_err(|error| format!("tool_read_failed: {error}"))?;
     let stderr = stderr.map_err(|error| format!("tool_read_failed: {error}"))?;
-    if stdout.len() as u64 > OUTPUT_LIMIT || stderr.len() as u64 > OUTPUT_LIMIT {
+    if stdout.len() as u64 > limit || stderr.len() as u64 > limit {
         return Err("tool_output_limit".into());
     }
     Ok((status.success(), stdout, stderr))
+}
+
+/// Runs one bounded Git request with native options and returns success, stdout and stderr.
+/// A supplied cancellation flag also controls long-running remote commands.
+pub fn git(
+    root: &Path,
+    args: &[&str],
+    limit: u64,
+    cancelled: Option<&AtomicBool>,
+    index: Option<&Path>,
+) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    let timeout = if cancelled.is_some() {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(10)
+    };
+    process_output(
+        "git",
+        root,
+        args,
+        RunOptions {
+            index,
+            cancelled,
+            limit,
+            timeout,
+        },
+    )
+}
+
+/// Returns invocation-only config overrides for passive status reads, without running clean filters.
+pub fn read_config(root: &Path) -> Result<Vec<String>, String> {
+    let (_, keys, config_errors) = run(
+        "git",
+        root,
+        &[
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|process|required)$",
+        ],
+    )?;
+    if !config_errors.is_empty() {
+        return Err("git_filter_configuration_unavailable".into());
+    }
+    let keys = std::str::from_utf8(&keys).map_err(|_| "git_filter_configuration_unavailable")?;
+    let mut overrides = std::collections::BTreeSet::new();
+    for key in keys.split_terminator('\0') {
+        if key.starts_with("filter.")
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            let value = if key.ends_with(".required") {
+                "false"
+            } else {
+                ""
+            };
+            overrides.insert(format!("{key}={value}"));
+        } else {
+            return Err("git_filter_configuration_unavailable".into());
+        }
+    }
+    // Git can use clean filters while checking a modified indexed file. Clear the
+    // configured commands and required flags in this read-only invocation.
+    let mut args = vec!["core.fsmonitor=false".to_owned()];
+    args.extend(overrides);
+    Ok(args)
 }
 
 /// Streams ripgrep JSON lines in root to the consumer. Returns true when the consumer limit
@@ -170,7 +279,7 @@ pub fn stream_rg(
 ) -> Result<bool, String> {
     use std::io::{BufRead, BufReader};
     use std::sync::mpsc::{RecvTimeoutError, sync_channel};
-    let (mut child, job) = spawn_tool("rg", root, args)?;
+    let (mut child, job) = spawn_tool("rg", root, args, None)?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let (send, receive) = sync_channel(16);
@@ -299,43 +408,9 @@ pub fn git_status(root: &Path) -> GitStatus {
         let repository = PathBuf::from(path.trim_end_matches(['\r', '\n']));
         // A repository can be an ancestor of the chosen directory. M0 never scans a wider
         // scope than the selected root: use a Git pathspec to constrain the summary.
-        let (_, keys, config_errors) = run(
-            "git",
-            root,
-            &[
-                "config",
-                "--null",
-                "--name-only",
-                "--get-regexp",
-                r"^filter\..*\.(clean|process|required)$",
-            ],
-        )?;
-        if !config_errors.is_empty() {
-            return Err("git_filter_configuration_unavailable".into());
-        }
-        let keys =
-            std::str::from_utf8(&keys).map_err(|_| "git_filter_configuration_unavailable")?;
-        let mut overrides = std::collections::BTreeSet::new();
-        for key in keys.split_terminator('\0') {
-            if key.starts_with("filter.")
-                && key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-            {
-                let value = if key.ends_with(".required") {
-                    "false"
-                } else {
-                    ""
-                };
-                overrides.insert(format!("{key}={value}"));
-            } else {
-                return Err("git_filter_configuration_unavailable".into());
-            }
-        }
-        // Git can use clean filters while checking a modified indexed file. Clear the
-        // configured commands and required flags in this read-only invocation.
-        let mut args = vec!["-c", "core.fsmonitor=false"];
-        for item in &overrides {
+        let config = read_config(root)?;
+        let mut args = Vec::new();
+        for item in &config {
             args.extend(["-c", item.as_str()]);
         }
         args.extend([

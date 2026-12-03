@@ -29,6 +29,7 @@ pub struct Layout {
     pub sidebar: f64,
     pub sidebar_hidden: bool,
     pub split_size: f64,
+    pub git_repo: Option<String>,
     pub geometry: Option<Geometry>,
     pub second: Option<String>,
     pub active: Option<String>,
@@ -44,6 +45,7 @@ impl Default for Layout {
             sidebar: 244.0,
             sidebar_hidden: false,
             split_size: 0.5,
+            git_repo: None,
             geometry: None,
             second: None,
             active: None,
@@ -166,6 +168,13 @@ pub fn write_layout(app: &AppHandle, root: String, mut layout: Layout) -> Result
     }
     layout.sidebar = layout.sidebar.clamp(160.0, 460.0);
     layout.split_size = layout.split_size.clamp(0.2, 0.8);
+    if layout
+        .git_repo
+        .as_ref()
+        .is_some_and(|id| !id.is_empty() && files::relative(id).is_err())
+    {
+        return Err("invalid_relative_path".into());
+    }
     layout.tabs.truncate(24);
     layout.expanded.truncate(128);
     layout.tabs.retain(|tab| files::relative(&tab.path).is_ok());

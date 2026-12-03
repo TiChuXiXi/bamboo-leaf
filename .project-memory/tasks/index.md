@@ -1,6 +1,6 @@
 # Code Workspace 任务索引
 
-**M1 已通过。** [M1 阶段交付报告](../../docs/acceptance/M1.md)记录 Windows release、测试与单项目采样。M0 以 `951edb8` 保存，后续每阶段验收后独立提交。下一个阶段为 M2。
+**M2 已通过。** [M2 阶段交付报告](../../docs/acceptance/M2.md)记录 Windows release、Git 实仓验证和资源采样。每阶段验收后独立提交。下一个阶段为 M3。
 
 ## 接续路径
 
@@ -15,8 +15,8 @@
 | [项目记忆初始化](project-memory-init/context.md) | [实际进度与检查](project-memory-init/progress.md) | Project Agent v3.5、设计索引、项目规范、Git 初始化；不是软件阶段 | 已完成（2026-12-03） |
 | [M0 工程基础与技术集成](M0/context.md) | [M0 进度](M0/progress.md) | Windows 运行链、IPC、WS/GIT/ENC/THEME 骨架、性能采集；无前序软件阶段 | 已完成（2026-12-03） |
 | [M1 基础工作台与轻量编辑器](M1/context.md) | [M1 进度](M1/progress.md) | WS、FS、ED、ENC、SRCH、WATCH、THEME；依赖 M0 | 已完成（2026-12-03） |
-| [M2 Git 工作区、Diff 与基本远程](M2/context.md) | [M2 进度](M2/progress.md) | GIT、CHG、DIFF、REF、WATCH、FS、ENC；依赖 M1 | 未开始，依赖 M1 |
-| [M3 Git 历史图、文件历史与行级 Blame](M3/context.md) | [M3 进度](M3/progress.md) | LOG、HIST、BLAME、DIFF、REF、WATCH；依赖 M2；**P0 首个 IDEA 核心替代试用版本** | 未开始，依赖 M2 |
+| [M2 Git 工作区、Diff 与基本远程](M2/context.md) | [M2 进度](M2/progress.md) | GIT、CHG、DIFF、REF、WATCH、FS、ENC；依赖 M1 | 已完成（2026-12-03） |
+| [M3 Git 历史图、文件历史与行级 Blame](M3/context.md) | [M3 进度](M3/progress.md) | LOG、HIST、BLAME、DIFF、REF、WATCH；依赖 M2；**P0 首个 IDEA 核心替代试用版本** | 未开始，M2 前置已完成 |
 | [M4 完整 Git 日常管理与冲突处理](M4/context.md) | [M4 进度](M4/progress.md) | ADV、REF、CHG、DIFF、Stash、Tag、三方冲突；依赖 M3 | 未开始，依赖 M3 |
 | [M5 Codex 变更审阅与个性化](M5/context.md) | [M5 进度](M5/progress.md) | REV、THEME、ED 预览、APP 设置；依赖 M4 与此前 Git、WATCH、主题骨架 | 未开始，依赖 M4 |
 | [M6 Windows 产品化、性能优化及最终验收](M6/context.md) | [M6 进度](M6/progress.md) | APP、全部 P0/P1、PERF、SAFE、Windows E2E、UAT；依赖 M5；**V1.0 最终验收** | 未开始，依赖 M5 |

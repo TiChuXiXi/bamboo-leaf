@@ -4,6 +4,7 @@
 mod drafts;
 mod encoding;
 mod files;
+mod git;
 mod local_tools;
 mod search;
 mod settings;
@@ -42,7 +43,14 @@ fn main() {
             save_layout,
             close_workspace,
             recover_drafts,
-            save_drafts
+            save_drafts,
+            git_repositories,
+            git_snapshot,
+            git_refs,
+            git_diff,
+            git_action,
+            git_cancel,
+            git_track
         ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
