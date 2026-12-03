@@ -1,0 +1,35 @@
+# Bind the local Vue renderer, restricted commands and Windows installer settings.
+productName = "代码工作台"
+mainBinaryName = "code-workspace"
+version = "0.1.0"
+identifier = "local.codeworkspace.desktop"
+
+[build]
+beforeDevCommand = "pnpm run dev"
+beforeBuildCommand = "pnpm run build"
+devUrl = "http://127.0.0.1:1420"
+frontendDist = "../dist"
+
+[app]
+withGlobalTauri = false
+
+[[app.windows]]
+label = "main"
+title = "代码工作台"
+width = 1120
+height = 740
+minWidth = 650
+minHeight = 480
+
+[app.security]
+capabilities = ["workspace"]
+csp = "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+devCsp = "default-src 'self'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+freezePrototype = false
+
+[bundle]
+# Keep NSIS and its support files next to the project's Cargo output.
+useLocalToolsDir = true
+active = true
+targets = ["nsis"]
+icon = ["icons/icon.ico"]

@@ -1,0 +1,55 @@
+/* Desktop workbench layout. Colors and type are provided by the active semantic theme. */
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; }
+.workbench {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--background);
+  color: var(--text);
+  font: 13px var(--font);
+}
+.toolbar, .document-bar, .status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  flex: none;
+}
+.toolbar { height: 46px; border-bottom: 1px solid var(--border); }
+.appearance { width: 92px; margin-left: auto; flex: none; }
+.root-path, .file-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.root-path, .side-note, .editor-empty { color: var(--muted); }
+.main { flex: 1; min-height: 0; }
+.main > .n-split { height: 100%; }
+.files { height: 100%; overflow: auto; padding: 10px 8px; background: var(--panel); }
+.files h2 { font-size: 12px; font-weight: 600; margin: 2px 6px 10px; }
+.file-button { width: 100%; justify-content: flex-start; margin-bottom: 2px; }
+.file-button > .n-button__content { min-width: 0; }
+.file-button.selected { background: var(--selected); }
+.side-note { padding: 0 6px; }
+.document { display: flex; flex-direction: column; height: 100%; background: var(--editor); }
+.document-bar { height: 36px; border-bottom: 1px solid var(--border); }
+.dirty { color: var(--warning); }
+.notice { margin: 8px; }
+.editor-empty { padding: 14px 16px; }
+.editor-host { flex: 1; min-height: 0; overflow: hidden; }
+.status {
+  min-height: 28px;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  background: var(--panel);
+}
+.encoding { margin-left: auto; }
+.launcher { flex: 1; display: grid; place-content: center; justify-items: center; text-align: center; }
+.launcher > .n-icon { color: var(--accent); }
+.launcher h1 { margin: 12px 0 0; font-size: 20px; }
+.launcher p { color: var(--muted); margin: 8px 0; }

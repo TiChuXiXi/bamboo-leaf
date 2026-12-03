@@ -1,0 +1,5 @@
+# Match the pinned compiler installed by scripts/bootstrap.ps1.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt"]

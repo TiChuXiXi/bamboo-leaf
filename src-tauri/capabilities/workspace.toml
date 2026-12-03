@@ -1,0 +1,9 @@
+# Only the bundled launcher and project renderers may call the application commands.
+identifier = "workspace"
+description = "Local workspace selection, window-scoped summaries and bounded document reads"
+windows = ["main", "project-*"]
+permissions = [
+  "allow-pick-workspace",
+  "allow-workspace-snapshot",
+  "allow-read-document",
+]

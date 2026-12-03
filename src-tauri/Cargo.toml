@@ -1,0 +1,23 @@
+# Define the Windows desktop application and its local integration dependencies.
+[package]
+name = "code-workspace"
+version = "0.1.0"
+edition = "2024"
+description = "Local Windows code and Git workspace"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = ["config-toml"] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = ["config-toml"] }
+tauri-plugin-dialog = "=2.9.0"
+serde = { version = "1", features = ["derive"] }
+encoding_rs = "=0.8.44"
+chardetng = "=1.0.0"
+# The watcher integration begins in M1. Keep its resolved version in the project lock.
+notify = { version = "=9.0.0", optional = true }
+tokio = { version = "1", features = ["sync"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
