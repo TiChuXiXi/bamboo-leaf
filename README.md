@@ -1,6 +1,6 @@
 # BambooLeaf（BL）
 
-面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.0 是 Windows 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.0) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
+面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.1 是 Windows 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.1) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
 
 ## 搭建开发环境
 
