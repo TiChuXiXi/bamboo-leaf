@@ -59,8 +59,10 @@ try {
         }
         'build' { Invoke-Pnpm @('exec', 'tauri', 'build', '--no-bundle', '--', '--locked') }
         'bundle' {
-            # The published installer derives its existing Windows upgrade keys from its product name.
-            Invoke-Pnpm @('exec', 'tauri', 'build', '--config', 'src-tauri/legacy-nsis.toml', '--bundles', 'nsis', '--', '--locked')
+            # Compile the executable with BambooLeaf metadata before applying legacy NSIS upgrade keys.
+            Invoke-Pnpm @('exec', 'tauri', 'build', '--no-bundle', '--', '--locked')
+            # Bundle the existing executable with legacy installer identity for upgrades.
+            Invoke-Pnpm @('exec', 'tauri', 'bundle', '--config', 'src-tauri/legacy-nsis.toml', '--bundles', 'nsis')
         }
         'start' {
             $exe = Join-Path $env:CARGO_TARGET_DIR 'release\BambooLeaf.exe'
