@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { access, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { click, close, cleanup, launch, runtime, until, waitText } from './desktop-harness.mjs'
-import { clickSelector, git, input, invoke, sample, windows } from './m6-harness.mjs'
+import { click, close, cleanup, launch, until, waitText } from './desktop-harness.mjs'
+import { clickSelector, git, input, invoke, legacyFixtures, sample, windows } from './m6-harness.mjs'
 
-const artifacts = join(runtime, 'artifacts', 'M6')
+// These scenarios deliberately use the published historical installers and their on-disk names.
+const artifacts = legacyFixtures()
 const setup = join(artifacts, 'code-workspace-0.2.0-x64-setup.exe')
 const legacy = join(artifacts, 'upgrade-from-0.1.0-x64-setup.exe')
 const upgradeOnly = process.argv[2] === 'upgrade'

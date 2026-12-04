@@ -1,13 +1,16 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Present a verifiable Git review scope and advance only through real versioned comparisons.
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NInput, NSelect, NSpin } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NInput, NSelect } from 'naive-ui'
 import type { Comparison, GitWorkspace } from './git-workspace'
 import { compareReview, markReview, readReview, reviewError } from './review'
 import type { ReviewEntry, ReviewList, ReviewMode, ReviewRange, ReviewState } from './review'
 
 const props = defineProps<{
   git: GitWorkspace
+  markInDiff?: boolean
+  opened: boolean
   generation: number
   dirty: string[]
   confirm: (message: string) => Promise<boolean>
@@ -33,6 +36,7 @@ const seen = ref<ReviewMode[]>([])
 let latestList = 0
 let latestDiff = 0
 let pending = false
+let restoreSelection = false
 let timer: ReturnType<typeof setTimeout> | undefined
 
 const rows = computed(() => view.value?.rows ?? [])
@@ -57,6 +61,7 @@ const canMark = computed(() => shownVersion.value && !comparing.value && !markin
 
 /** Coalesces external file/index notifications while retaining the last rendered review state. */
 function schedule() {
+  if (!props.opened) return
   if (timer) clearTimeout(timer)
   timer = setTimeout(() => { void reload() }, 130)
 }
@@ -64,7 +69,7 @@ function schedule() {
 /** Refreshes only the currently selected scope, preserving the active path and verified comparisons. */
 async function reload() {
   const repo = props.git.repo.value
-  if (repo === null) return
+  if (repo === null || !props.opened) return
   if (loading.value) { pending = true; return }
   const request = ++latestList
   loading.value = true
@@ -81,8 +86,9 @@ async function reload() {
       selected.value = ''
       displayed.value = null
       emit('resetDiff')
-    } else if (displayed.value && displayed.value !== row.fingerprint) {
-      seen.value = []
+    } else if (restoreSelection || (displayed.value && displayed.value !== row.fingerprint)) {
+      restoreSelection = false
+      if (displayed.value !== row.fingerprint) seen.value = []
       displayed.value = null
       // A newly staged or unstaged path can invalidate the previously displayed layer.
       const previous = selectedMode.value
@@ -102,7 +108,7 @@ async function reload() {
 /** Opens a single real file layer and records which versions have actually been displayed. */
 async function open(row: ReviewEntry, requested?: ReviewMode) {
   const repo = props.git.repo.value
-  if (repo === null || row.conflict) return
+  if (repo === null || row.conflict || !props.opened) return
   const generation = ++latestDiff
   if (selected.value !== row.path) { displayed.value = null; seen.value = [] }
   selected.value = row.path
@@ -204,13 +210,26 @@ function pick(path: string, enabled: boolean) {
   choices.value = enabled ? [...new Set([...choices.value, path])] : choices.value.filter(value => value !== path)
 }
 
+watch(() => props.opened, opened => {
+  if (opened) { schedule(); return }
+  // Keep review selection while hidden without allowing delayed results to reopen a Diff.
+  latestList++
+  latestDiff++
+  loading.value = false
+  comparing.value = false
+  restoreSelection = !!selected.value
+  if (timer) clearTimeout(timer)
+})
 watch(() => props.generation, () => { if (range.value.kind === 'working') schedule() })
 watch(props.git.repo, () => switchRange({ kind: 'working', paths: [] }), { immediate: true })
 onBeforeUnmount(() => {
   latestList++; latestDiff++
   if (timer) clearTimeout(timer)
 })
-defineExpose({ step, mark })
+// Share the real review progress and its write guard with the active Diff toolbar.
+const reviewTotal = computed(() => rows.value.length)
+const reviewProgress = computed(() => reviewedCount.value + '/' + reviewTotal.value)
+defineExpose({ step, mark, canMark, reviewProgress, reviewedCount, reviewTotal })
 </script>
 
 <template>
@@ -238,7 +257,7 @@ defineExpose({ step, mark })
         <NButton size="tiny" :disabled="!left || !right" @click="switchRange({ kind: 'revisions', left: left.trim(), right: right.trim() })">审阅两次提交</NButton>
       </div>
       <NAlert v-if="error" type="warning">{{ error }}</NAlert>
-      <NSpin v-if="loading || comparing || marking" size="small" />
+      <BlLoading v-if="loading || comparing || marking" size="small" />
       <span v-if="view?.limited" class="side-note">已显示有限范围，请缩小审阅范围。</span>
       <span v-if="view" class="side-note">新增 {{ counts.added }} · 修改 {{ counts.modified }} · 删除 {{ counts.deleted }} · 重命名 {{ counts.renamed }}
         · +{{ counts.plus }} −{{ counts.minus }}（可统计）</span>
@@ -268,7 +287,7 @@ defineExpose({ step, mark })
       </div>
       <span v-if="shownVersion && !canMark && range.kind === 'working'" class="side-note">该文件同时有两类差异，请查看两侧。</span>
       <div class="actions">
-        <NButton size="tiny" type="primary" :disabled="!canMark" @click="mark(true)">标记已审阅</NButton>
+        <NButton v-if="!markInDiff" size="tiny" type="primary" :disabled="!canMark" @click="mark(true)">标记已审阅</NButton>
         <NButton size="tiny" :disabled="!canMark || entry?.state !== 'reviewed'" @click="mark(false)">取消标记</NButton>
         <NButton v-if="range.kind === 'working'" size="tiny" :disabled="!canStage" @click="stage">暂存所选文件</NButton>
       </div>

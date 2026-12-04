@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Query ripgrep or the scoped filename enumerator and discard hits from superseded requests.
 import { NButton, NCheckbox, NInput, NSelect } from 'naive-ui'
-import { onBeforeUnmount, ref } from 'vue'
-import { cancelSearch, errorMessage, searchWorkspace } from './ipc'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { cancelSearch, errorMessage, nextSearchRequest, searchWorkspace } from './ipc'
 import type { SearchHit } from './ipc'
 
-const props = defineProps<{ directory: string; defaultGlob?: string }>()
+const props = defineProps<{ directory: string; defaultGlob?: string; opened?: boolean }>()
 const emit = defineEmits<{ result: [hit: SearchHit, encoding?: string] }>()
 const mode = ref<'name' | 'text'>('text')
 const text = ref('')
@@ -23,7 +24,6 @@ const error = ref('')
 let current = 0
 let pending: SearchHit[] = []
 let frame = 0
-let nextId = Date.now() % 1_000_000_000
 const modeOptions = [{ label: '全文', value: 'text' }, { label: '文件名', value: 'name' }]
 const encodingOptions = ['UTF-8', 'GBK', 'GB18030', 'Big5', 'UTF-16LE', 'UTF-16BE'].map(value => ({ label: value, value }))
 
@@ -37,7 +37,7 @@ function publish() {
 
 /** Invalidates this pane's active request and asks the backend to stop its child process. */
 function stop() {
-  if (running.value) void cancelSearch(current)
+  if (running.value) void cancelSearch(current).catch(() => {})
   current = 0
   running.value = false
   publish()
@@ -47,7 +47,7 @@ function stop() {
 async function run() {
   stop()
   if (!text.value.trim()) return
-  const id = ++nextId
+  const id = nextSearchRequest()
   current = id
   hits.value = []
   limited.value = false
@@ -71,6 +71,7 @@ async function run() {
   }
 }
 
+watch(() => props.opened, opened => { if (!opened) stop() })
 onBeforeUnmount(stop)
 </script>
 
@@ -97,7 +98,7 @@ onBeforeUnmount(stop)
     </div>
     <p v-if="error" class="side-note dirty" role="alert">{{ error }}</p>
     <p v-else-if="limited" class="side-note">已达到搜索上限</p>
-    <p v-else-if="running" class="side-note" role="status">正在搜索</p>
+    <p v-else-if="running" class="side-note" role="status"><BlLoading /> 正在搜索</p>
     <div class="search-results" aria-label="搜索结果">
       <NButton v-for="(hit, index) in hits" :key="index" quaternary size="small" class="file-button"
         :title="hit.path" @click="emit('result', hit, encoding ?? undefined)">

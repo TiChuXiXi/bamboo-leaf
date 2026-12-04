@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Display real index stages and preserve the user's manual resolution until a reviewed save.
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NInput, NModal, NSelect, NSpin } from 'naive-ui'
+import { NAlert, NButton, NInput, NModal, NSelect } from 'naive-ui'
 import { advancedRead } from './git-advanced'
 import type { Conflict, Stage } from './git-advanced'
 import { gitError } from './git-workspace'
@@ -101,7 +102,7 @@ onBeforeUnmount(() => { request++; emit('dirty', false) })
         aria-label="三方显示编码" class="git-diff-codec" @update:value="reload" />
       <NButton size="small" :disabled="!comparison" @click="compare = !compare">{{ compare ? '返回三方版本' : '比较当前侧与对方侧' }}</NButton>
       <NButton size="small" @click="reload(encoding)">重新读取三方</NButton>
-      <NSpin v-if="busy" size="small" />
+      <BlLoading v-if="busy" size="small" />
     </div>
     <NAlert v-if="error || stale" type="warning">{{ error || 'Git 状态已变化，请重新读取三方版本后解决。' }}</NAlert>
     <NAlert v-if="dirty.includes(pathFor(path) ?? '')" type="warning">编辑器中有未保存的同名文件，请先处理该缓冲。</NAlert>

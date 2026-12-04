@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { click, close, cleanup, launch, native, until, waitText } from './desktop-harness.mjs'
+import { click, clickMenu, close, cleanup, launch, native, until, waitText } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const CONFLICT = '共同 文件.txt'
@@ -127,7 +127,7 @@ async function approve(page) {
 /** Exercises manual merge resolution through the visible difference and continuation controls. */
 async function mergeWorkflow(round, sample) {
   const { page } = round
-  await click(page, '高级 Git', 'header button')
+  await clickMenu(page, 'button[aria-label="分支与同步"]', '合并分支')
   await input(page, '.git-advanced-dialog input[placeholder="完整提交 Hash 或选定引用"]', sample.topic)
   await click(page, '合并', '.git-advanced-dialog button')
   await approve(page)
@@ -236,7 +236,7 @@ async function hunkWorkflow(round, sample) {
   await git(repo, 'add', '--', 'staged-before.txt')
   const before = await git(repo, 'rev-parse', ':staged-before.txt')
   const started = performance.now()
-  await clickSelector(page, 'header button[aria-label="Git 变更"]')
+  await clickSelector(page, 'button[aria-label="Git 变更"]')
   await until('working tree Diff for the edited file', () => page.evaluate(
     '(() => { const buttons=[...document.querySelectorAll(".git-group .git-file")];'
     + 'const node=buttons.find(item=>item.closest(".git-group")?.querySelector("h3")?.innerText.startsWith("未暂存 ")'

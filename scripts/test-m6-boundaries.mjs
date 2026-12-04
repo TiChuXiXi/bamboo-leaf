@@ -1,9 +1,9 @@
-// Exercise Windows path safety and Git repository boundaries against the installed M6 candidate.
+// Exercise Windows path safety and Git repository boundaries against the current BambooLeaf release.
 import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, readFile, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { click, close, cleanup, launch, runtime, until } from './desktop-harness.mjs'
+import { click, close, cleanup, launch, until } from './desktop-harness.mjs'
 import { clickSelector, git, invoke, sample } from './m6-harness.mjs'
 
 const base = await mkdtemp(join(tmpdir(), 'code-workspace-m6-boundaries-'))
@@ -13,7 +13,7 @@ const primary = join(workspace, '仓库 A')
 const second = join(workspace, '仓库 B')
 const linked = join(workspace, '共享工作树')
 const outside = join(base, 'outside')
-const binary = join(runtime, 'artifacts', 'M6', 'installed-0.2.0', 'code-workspace.exe')
+
 const sourcePath = '文件 A.txt'
 let round
 
@@ -108,7 +108,7 @@ try {
   await Promise.all([mkdir(workspace), mkdir(profile), mkdir(outside)])
   await Promise.all([init(primary), init(second)])
   await git(primary, 'worktree', 'add', '--quiet', '-b', 'linked', linked)
-  round = await launch(workspace, 'm6-boundaries', { binary, profile })
+  round = await launch(workspace, 'm6-boundaries', { profile })
   await until('project file tree', () => round.page.evaluate('!!document.querySelector(".project-tree")'))
   await files(round.page)
   await repositories(round.page)

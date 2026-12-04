@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { native, pause, until, launch, waitText, click, edit, close, tracked, cleanup } from './desktop-harness.mjs'
+import { native, pause, until, launch, waitText, click, clickMenu, edit, close, tracked, cleanup } from './desktop-harness.mjs'
 
 const fixture = JSON.parse(await native('fixture'))
 const gbk = join(fixture.Ordinary, 'GBK 中文.txt')
@@ -49,18 +49,17 @@ try {
   await click(page, '分屏')
   await until('two editor panes', () => page.evaluate('document.querySelectorAll(".cm-editor").length===2'))
   await click(page, '关闭分屏')
-  await page.evaluate('document.querySelector("button[aria-label=搜索项目]").click()')
+  await page.evaluate('document.querySelector("button[aria-label=搜索项目面板]").click()')
   await until('project search', () => page.evaluate('!!document.querySelector(".search-query input[placeholder=搜索项目]")'))
   await page.evaluate('document.querySelector(".search-query input[placeholder=搜索项目]").focus()')
   await page.send('Input.insertText', { text: '中文工作台' })
   const searching = performance.now()
-  await click(page, '搜索')
+  await click(page, '搜索', '.search-query button')
   await until('real ripgrep result', () => page.evaluate('document.querySelector(".search-results")?.innerText.includes("UTF-8 中文.txt")'))
   timings.searchMs = performance.now() - searching
   await page.evaluate('document.querySelector(".search-results button").click()')
   await until('opened search hit', () => page.evaluate('window.getSelection()?.toString()==="中文工作台"'))
-  await page.evaluate('document.querySelector(".appearance .n-base-selection").click()')
-  await click(page, '深色', '.n-base-select-option')
+  await clickMenu(page, 'button[aria-label="项目菜单"]', '深色主题')
   await until('dark workspace theme', () => page.evaluate('getComputedStyle(document.querySelector(".workbench")).getPropertyValue("--background").trim()==="#15202b"'))
   console.log('PASS multi-tab, split, ripgrep jump and theme switch')
 
@@ -82,9 +81,10 @@ try {
 
   round = await launch()
   await until('recent project appears', () => round.page.evaluate(
-    'document.querySelector(".recent")?.innerText.includes(' + JSON.stringify(fixture.Ordinary) + ')',
+    'document.querySelector(".welcome-rows")?.innerText.includes(' + JSON.stringify(fixture.Ordinary) + ')',
   ))
-  await click(round.page, fixture.Ordinary)
+  await until('open recent project', () => round.page.evaluate('(() => { const item = [...document.querySelectorAll(".welcome-project")].find(node => node.title === '
+    + JSON.stringify(fixture.Ordinary) + '); if (!item) return false; item.dispatchEvent(new MouseEvent("dblclick",{bubbles:true})); return true })()'))
   await until('restored tabs', () => round.page.evaluate(
     'document.querySelector(".tab-bar")?.innerText.includes("GBK 中文.txt") && document.querySelector(".tab-bar")?.innerText.includes("UTF-8 中文.txt")',
   ))
@@ -103,7 +103,7 @@ try {
 
   round = await launch(fixture.Ordinary)
   await until('recovered crash buffer', () => round.page.evaluate(
-    'document.querySelector(".cm-content")?.innerText.includes("异常退出恢复样本") && document.querySelector(".tab-bar")?.innerText.includes("未保存")',
+    'document.querySelector(".cm-content")?.innerText.includes("异常退出恢复样本") && document.querySelector(".tab-bar [aria-label=未保存]")',
   ))
   await click(round.page, '保存')
   await until('saved recovered text', async () =>

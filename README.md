@@ -1,4 +1,4 @@
-# 代码工作台
+# BambooLeaf（BL）
 
 面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.0 是 Windows 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.0) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
 
@@ -34,12 +34,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 | 采集 M6 发行包四小时混用样本 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m6-performance.mjs soak` |
 | 复验 M0 资源基线 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure-m0.ps1` |
 
-M6 自动验收使用临时安装位置和独立配置。在运行安装测试前，把 0.2.0 安装包放到 `runtime/artifacts/M6/code-workspace-0.2.0-x64-setup.exe`，把由 M5 基线封装的 0.1.0 安装包放到同目录的 `upgrade-from-0.1.0-x64-setup.exe`。脚本检查已存在的正常安装并避免覆盖。首次安装测试会从安装位置复制用于性能和边界测试的精确候选版程序。原始性能样本以 JSONL 记录在同一产物目录。
+历史 M6 安装与性能复验使用临时安装位置和独立配置。将 `BAMBOOLEAF_M6_FIXTURES` 设置为 `runtime` 之外的历史夹具目录。目录包含当时的 `code-workspace-0.2.0-x64-setup.exe`、`upgrade-from-0.1.0-x64-setup.exe`，以及首次安装测试留存的 `installed-0.2.0` 性能夹具。边界测试直接使用当前 BambooLeaf release，原始性能样本仍写入 `runtime/artifacts/M6/`。桌面回归默认在系统临时目录创建 WebView2 测试配置。
 
-release 产物路径为 `runtime/cargo-target/release/code-workspace.exe`，M0 资源基线写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
+开发版可执行文件为 `runtime/cargo-target/release/BambooLeaf.exe`。NSIS 打包沿用现有安装登记，供旧版升级使用。M0 资源基线写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
 
-有仓库时可从标题栏打开「Git 历史」，按分支、作者、日期、提交说明、Hash 或路径筛选。打开已跟踪文本后，行尾归因可定位到提交及实际改动。编辑器中的「文件历史」和「逐行归因」可查看重命名前的提交与文件版本。
+从左侧工具轨切换项目、变更、搜索和历史。Ctrl+P 打开文件名查找，Ctrl+Shift+F 打开项目全文搜索。版本历史支持拖动、收起、最大化和横跨工作区。打开已跟踪文本后，行尾归因可定位到提交，编辑器更多菜单可打开文件历史和逐行归因。
 
-从「高级 Git」发起高级操作或处理进行中的操作。打开冲突文件可比较 Base、当前侧和对方侧。修改普通文本后，可从 Diff 的「查看 Git 差异块」暂存或取消暂存单个块。
+顶栏分支菜单包含同步、合并、变基、Stash、标签和远程管理。变更面板显示真实暂存区与工作区，Diff 标签分别显示两种基线。使用「查看 Git 差异块」暂存或取消暂存单个块，打开冲突文件可比较 Base、当前侧和对方侧。
 
-[协作规范](AGENTS.md) · [任务索引](.project-memory/tasks/index.md)
+[桌面界面重构验收](docs/acceptance/UI_REDESIGN.md) · [协作规范](AGENTS.md) · [任务索引](.project-memory/tasks/index.md)

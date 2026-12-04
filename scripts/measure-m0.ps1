@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $runtime = Join-Path $root 'runtime'
-$exe = Join-Path $runtime 'cargo-target\release\code-workspace.exe'
+$exe = Join-Path $runtime 'cargo-target\release\BambooLeaf.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw 'Build the release executable before measuring.' }
 Add-Type -AssemblyName WindowsBase,UIAutomationClient,UIAutomationTypes
 # Use a separate WebView2 profile to prevent sharing a renderer with another open workbench.

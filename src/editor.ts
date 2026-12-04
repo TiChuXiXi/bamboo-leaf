@@ -4,8 +4,34 @@ import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
 import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { EditorView, keymap } from '@codemirror/view'
-import { gotoLine, openSearchPanel } from '@codemirror/search'
+import { gotoLine, openSearchPanel, search, setSearchQuery } from '@codemirror/search'
+import { createApp, markRaw } from 'vue'
+import EditorSearch from './EditorSearch.vue'
 import type { DocumentInfo, TabPosition } from './ipc'
+import { sourceOverview } from './code-overview'
+
+const codeOverview = sourceOverview()
+
+/** Creates the editor-owned search panel. CodeMirror supplies the view and destroys the Vue instance. */
+const editorSearch = search({
+  top: true,
+  createPanel(view) {
+    const dom = document.createElement('div')
+    const app = createApp(EditorSearch, { view: markRaw(view) })
+    const panel = app.mount(dom) as unknown as { refresh: () => void }
+    return {
+      dom,
+      top: true,
+      // Synchronize query changes and document edits without rebuilding the editor view.
+      update(update) {
+        if (update.docChanged || update.transactions.some(transaction => transaction.effects.some(effect => effect.is(setSearchQuery)))) {
+          panel.refresh()
+        }
+      },
+      destroy() { app.unmount() },
+    }
+  },
+})
 
 const editorTheme = EditorView.theme({
   '&': { backgroundColor: 'var(--editor)', color: 'var(--text)', height: '100%' },
@@ -21,7 +47,7 @@ const editorTheme = EditorView.theme({
 })
 
 // Highlight classes read inherited CSS variables so color changes never recreate a document.
-const semanticHighlight = syntaxHighlighting(HighlightStyle.define([
+export const semanticHighlight = syntaxHighlighting(HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier], color: 'var(--syntax-keyword)' },
   { tag: tags.comment, color: 'var(--syntax-comment)' },
   { tag: [tags.string, tags.regexp], color: 'var(--syntax-string)' },
@@ -40,7 +66,7 @@ export function createEditor(document: DocumentInfo, position?: TabPosition) {
     doc,
     selection: EditorSelection.single(Math.min(position?.anchor ?? 0, doc.length), Math.min(position?.head ?? 0, doc.length)),
     extensions: [
-      minimal ? [] : [basicSetup, semanticHighlight], editorTheme, language.of([]), wrap.of([]),
+      minimal ? [] : [basicSetup, semanticHighlight, codeOverview], editorSearch, editorTheme, language.of([]), wrap.of([]),
       EditorState.readOnly.of(document.readOnly),
       EditorView.editable.of(!document.readOnly),
     ],
@@ -65,6 +91,12 @@ export function viewKeys(save: () => void) {
   return keymap.of([
     { key: 'Mod-s', run: () => { save(); return true } },
     { key: 'Mod-f', run: openSearchPanel, preventDefault: true },
+    // The replace shortcut opens the same panel and reveals its replacement controls.
+    { key: 'Mod-h', run: view => {
+      openSearchPanel(view)
+      view.dom.querySelector<HTMLButtonElement>('[aria-label="展开替换"]')?.click()
+      return true
+    }, preventDefault: true },
     { key: 'Mod-g', run: gotoLine, preventDefault: true },
   ])
 }

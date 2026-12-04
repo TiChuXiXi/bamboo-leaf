@@ -26,14 +26,15 @@ interface ThemeTokens {
   mono: string
 }
 
-const typography = { font: '"Segoe UI Variable", "Microsoft YaHei UI", sans-serif', mono: 'Consolas, monospace' }
+// Match Windows' desktop text metrics with a dedicated Simplified Chinese fallback.
+const typography = { font: '"Segoe UI", "Microsoft YaHei UI", sans-serif', mono: 'Consolas, monospace' }
 const lightDiff = { success: '#11603a', diffAdded: '#e3f4ec', diffRemoved: '#fce7e5', diffInlineAdded: '#b8dfca', diffInlineRemoved: '#f4b9b4' }
 const darkDiff = { success: '#82deae', diffAdded: '#18392e', diffRemoved: '#46282a', diffInlineAdded: '#255745', diffInlineRemoved: '#733c40' }
 
 export const themes: Record<Preset, ThemeTokens> = {
   light: {
-    ...typography, ...lightDiff, background: '#f2f5f8', panel: '#f8fafc', editor: '#ffffff', text: '#172b3a',
-    muted: '#526776', border: '#d7e0e8', accent: '#087467', accentHover: '#076457', selected: '#e2f2ef', warning: '#8b490b',
+    ...typography, ...lightDiff, background: '#f2f6f4', panel: '#f5f8f7', editor: '#ffffff', text: '#17251f',
+    muted: '#50635a', border: '#d8e3de', accent: '#267c66', accentHover: '#17644f', selected: '#d7f0e3', warning: '#925306',
   },
   dark: {
     ...typography, ...darkDiff, background: '#15202b', panel: '#1b2935', editor: '#111c25', text: '#e2edf5',
@@ -58,7 +59,7 @@ export const themes: Record<Preset, ThemeTokens> = {
 }
 
 const syntax = {
-  light: { keyword: '#72479a', comment: '#59717c', string: '#167045', number: '#a44a23', type: '#235d9a', function: '#36538d' },
+  light: { keyword: '#7820b5', comment: '#33724e', string: '#087245', number: '#a04b10', type: '#1448aa', function: '#1749a0' },
   dark: { keyword: '#d3a9f1', comment: '#a2b3bf', string: '#83d4a0', number: '#ffb18c', type: '#83b9ee', function: '#adcaf8' },
   warm: { keyword: '#79508b', comment: '#6c6b52', string: '#356f45', number: '#9b4a24', type: '#35688c', function: '#574a80' },
   nord: { keyword: '#bdd0f2', comment: '#a7b5c8', string: '#a5cb9c', number: '#e1b69a', type: '#91c8d9', function: '#9db8e8' },
@@ -99,7 +100,7 @@ export function cssTokens(appearance: ActiveTheme | Appearance): Record<string, 
   const css = Object.fromEntries(Object.entries(tokens).map(([key, value]) => ['--' + key, value]))
   css['--ui-scale'] = String(theme?.uiScale ?? 1)
   css['--control-height'] = theme?.density === 'comfortable' ? '34px' : theme?.density === 'normal' ? '30px' : '26px'
-  css['--editor-font-size'] = (theme?.editor.fontSize ?? 13) + 'px'
+  css['--editor-font-size'] = (theme?.editor.fontSize ?? 14) + 'px'
   css['--editor-line-height'] = String(theme?.editor.lineHeight ?? 1.45)
   const scheme = theme?.editor.scheme && theme.editor.scheme !== 'inherit' ? theme.editor.scheme
     : active.preset === 'warm' || active.preset === 'nord' ? active.preset : active.dark ? 'dark' : 'light'
@@ -149,7 +150,7 @@ export function naiveTokens(appearance: ActiveTheme | Appearance) {
       ...(theme ? { heightSmall: row } : {}),
     },
     Tree: {
-      ...(theme ? { nodeHeight: theme.regions.files?.height ? theme.regions.files.height + 'px' : row } : {}),
+      nodeHeight: theme?.regions.files?.height ? theme.regions.files.height + 'px' : theme ? row : '24px',
     },
     Popover: { textColor: rgb(overlay?.text, tokens.text) },
     Modal: { color: surface, textColor: rgb(overlay?.text, tokens.text) },

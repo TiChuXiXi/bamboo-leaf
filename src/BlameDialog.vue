@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Display line-attribution pages using the same disk version shown in the owning editor.
-import { NAlert, NButton, NModal, NSpin } from 'naive-ui'
+import { NAlert, NButton, NModal } from 'naive-ui'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { blameTime, cancelHistory, historyError, historyRead } from './git-history'
 import type { Attribution } from './git-history'
@@ -60,7 +61,7 @@ onBeforeUnmount(() => { request++; cancelHistory('blamePage') })
       <strong class="file-name" :title="document.path">{{ document.path }}</strong>
       <NButton size="tiny" :disabled="start <= 1 || busy" @click="start -= SIZE">上一页</NButton>
       <NButton size="tiny" :disabled="start + SIZE > source.length || busy" @click="start += SIZE">下一页</NButton>
-      <NSpin v-if="busy" size="small" />
+      <BlLoading v-if="busy" size="small" />
     </div>
     <NAlert v-if="error" type="warning">{{ error }}</NAlert>
     <div class="blame-table" aria-label="文件行归因列表">

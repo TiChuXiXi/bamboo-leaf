@@ -4,6 +4,13 @@ description = "Local workspace selection, window-scoped summaries and bounded do
 windows = ["main", "project-*"]
 permissions = [
   "allow-pick-workspace",
+  # Restrict the integrated caption to the current window and Tauri drag handling.
+  "allow-workbench-frame",
+  "core:window:allow-minimize",
+  "core:window:allow-toggle-maximize",
+  "core:window:allow-close",
+  "core:window:allow-start-dragging",
+  "core:window:allow-internal-toggle-maximize",
   "allow-workspace-snapshot",
   "allow-read-document",
   "allow-list-directory",
@@ -13,6 +20,10 @@ permissions = [
   "allow-search-workspace",
   "allow-cancel-search",
   "allow-recent-workspaces",
+  "allow-recent-project-info",
+  "allow-set-recent-pin",
+  "allow-relocate-recent",
+  "core:app:allow-version",
   "allow-use-recent",
   "allow-workspace-layout",
   "allow-save-layout",

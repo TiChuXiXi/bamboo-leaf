@@ -1,0 +1,2 @@
+# Preserve the installed product's NSIS upgrade keys until the installer migration is verified.
+productName = "代码工作台"

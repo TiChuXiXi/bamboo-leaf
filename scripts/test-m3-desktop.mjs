@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { launch, native, until, waitText, click, edit, close, cleanup } from './desktop-harness.mjs'
+import { launch, native, until, waitText, click, clickMenu, edit, close, cleanup } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const COUNT = 20_050
@@ -115,7 +115,7 @@ async function input(page, selector, value) {
 /** Waits for the selected commit identity in the actual merged-history detail view. */
 async function selected(page, oid) {
   await until('detail ' + oid.slice(0, 9), () => page.evaluate(
-    'document.querySelector(".history-detail-heading code")?.innerText === ' + JSON.stringify(oid),
+    'document.querySelector(".history-details .history-meta code")?.innerText === ' + JSON.stringify(oid),
   ))
 }
 
@@ -129,6 +129,8 @@ async function key(page, name, vk, modifiers = 0) {
 async function workbench(fixture) {
   const { project, root, bob, cara, merge, rename, one } = fixture
   const round = await launch(project, profile)
+  // Exercise all three history columns in the release WebView without changing system display settings.
+  await round.page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
   const { page } = round
   await click(page, FILE, '.n-tree-node-content__text')
   await until('Alice line annotation', () => page.evaluate('document.querySelector("[data-blame]")?.dataset.blame.includes("Alice Fixture")'))
@@ -140,7 +142,7 @@ async function workbench(fixture) {
   const blameMs = performance.now() - started
   await key(page, 'ArrowDown', 40)
   await until('Cara line from cached range', () => page.evaluate('document.querySelector("[data-blame]")?.dataset.blame.includes("Cara Fixture")'))
-  await click(page, '保存', '.document-bar button')
+  await click(page, '保存', '.editor-command-actions button')
   await until('editor save finished', () => page.evaluate('!document.querySelector(".editor-tab.active")?.innerText.includes("未保存")'))
   assert.equal(await readFile(join(project, FILE), 'utf8'), 'Alice root\nBob second\nCara third\n' + stable,
     'inline attribution never becomes editable or saved text')
@@ -150,7 +152,7 @@ async function workbench(fixture) {
   await until('concrete historical content', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("Cara third")'))
   assert.equal(await page.evaluate('document.querySelector(".git-diff-host [contenteditable=true]") === null'), true)
   await click(page, '返回当前文件')
-  await click(page, '文件历史', '.document-bar button')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '文件历史')
   await until('rename followed through previous path', () => page.evaluate(
     '[...document.querySelectorAll(".history-row")].some(row => row.dataset.commit === ' + JSON.stringify(root) + ')',
   ))
@@ -171,6 +173,7 @@ async function workbench(fixture) {
   await click(page, '返回当前文件')
   await clickSelector(page, 'button[aria-label="关闭历史"]')
   await clickSelector(page, 'button[aria-label="Git 历史"]')
+  await click(page, '返回完整历史')
   await clickSelector(page, '[data-commit="' + merge + '"]')
   await selected(page, merge)
   await clickSelector(page, '.history-details .n-select .n-base-selection')
@@ -186,15 +189,15 @@ async function workbench(fixture) {
   assert.equal(graphPixels, true)
   await git(project, 'tag', 'm3-watch-tag', merge)
   await waitText(page, 'tag: m3-watch-tag')
-  await click(page, '筛选', '.history-toolbar button')
+  await clickSelector(page, '.history-toolbar button[aria-label="筛选"]')
   await input(page, '.history-filters input[placeholder="作者"]', 'Bob Fixture')
   await until('actual author filter', () => page.evaluate(
     '[...document.querySelectorAll(".history-row")].map(node => node.dataset.commit).join() === ' + JSON.stringify(bob),
   ))
-  await input(page, '.history-toolbar input[placeholder="说明或 Hash"]', 'third line')
+  await input(page, '.history-query input[placeholder="搜索提交"]', 'third line')
   await waitText(page, '没有符合条件的提交')
   await clickSelector(page, 'button[aria-label="关闭历史"]')
-  await click(page, '逐行归因')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '逐行归因')
   await until('all three actual authors in file attribution', () => page.evaluate(
     '["Alice Fixture","Bob Fixture","Cara Fixture"].every(name => document.querySelector(".blame-table")?.innerText.includes(name))',
   ))
@@ -235,10 +238,19 @@ async function workbench(fixture) {
 async function stress(project, active, extra) {
   const big = await launch(project, profile + '-large')
   const extraWindow = await launch(extra, profile + '-third')
-  for (const name of ['file-0.txt', 'file-1.txt', 'file-10.txt', 'file-100.txt', 'file-1000.txt']) {
-    await click(big.page, name, '.n-tree-node-content__text')
+  // Wait for each navigation to settle before opening the next file in the same window.
+  // The stress checks below need five intentionally opened tabs in each independent session.
+  for (const [page, files] of [
+    [big.page, ['file-0.txt', 'file-1.txt', 'file-10.txt', 'file-100.txt', 'file-1000.txt']],
+    [extraWindow.page, Array.from({ length: 5 }, (_, index) => 'source-' + index + '.txt')],
+  ]) {
+    for (const name of files) {
+      await click(page, name, '.n-tree-node-content__text')
+      await until('opened ' + name, () => page.evaluate(
+        '[...document.querySelectorAll(".editor-tab.active button")].some(button => button.title === ' + JSON.stringify(name) + ')',
+      ))
+    }
   }
-  for (const number of [0, 1, 2, 3, 4]) await click(extraWindow.page, 'source-' + number + '.txt', '.n-tree-node-content__text')
   await until('five large fixture tabs', () => big.page.evaluate('document.querySelectorAll(".editor-tab").length >= 5'))
   await until('five third fixture tabs', () => extraWindow.page.evaluate('document.querySelectorAll(".editor-tab").length >= 5'))
   const started = performance.now()

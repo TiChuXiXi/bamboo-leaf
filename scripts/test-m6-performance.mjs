@@ -5,7 +5,7 @@ import { appendFile, cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { click, close, cleanup, connect, launch, pause, runtime, until, waitText } from './desktop-harness.mjs'
-import { clickSelector, git, input, invoke, sample } from './m6-harness.mjs'
+import { clickSelector, git, input, invoke, legacyFixtures, sample } from './m6-harness.mjs'
 
 const phase = process.argv[2] ?? 'quick'
 assert.ok(['quick', 'soak'].includes(phase), 'choose quick or soak')
@@ -33,7 +33,7 @@ async function record(kind, value) {
 
 /** Creates a genuine Git history and source tree without running any code from the fixture. */
 async function prepare() {
-  await Promise.all([mkdir(profile), mkdir(project), cp(join(runtime, 'artifacts', 'M6', 'installed-0.2.0'), program, { recursive: true })])
+  await Promise.all([mkdir(profile), mkdir(project), cp(join(legacyFixtures(), 'installed-0.2.0'), program, { recursive: true })])
   await git(project, 'init', '--quiet', '--template=', '-b', 'main')
   await git(project, 'config', 'core.autocrlf', 'false')
   const records = []

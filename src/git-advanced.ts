@@ -2,6 +2,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { DiffSide } from './git-workspace'
 
+/** The dedicated Git dialog to show for one explicit entry point. */
+export type AdvancedPane = 'operations' | 'merge' | 'rebase' | 'cherry_pick' | 'revert' | 'stash' | 'refs' | 'tags' | 'remotes'
+
 export type AdvancedAction =
   | 'merge' | 'rebase' | 'cherry_pick' | 'revert'
   | 'advanced_continue' | 'advanced_abort' | 'advanced_skip'

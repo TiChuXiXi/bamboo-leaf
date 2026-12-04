@@ -8,7 +8,7 @@
 
 - 文件树、多标签、分屏、版本保护保存、编码与换行选择、notify 外部冲突、搜索、状态和草稿恢复已接入。
 - 10 项自动测试与 6 组 Windows release 桌面检查通过。普通目录实测 5,000 文件、1,000 次写入，单项目应用与 WebView2 私有工作集合计 213.6 MiB。
-- release 本地归档路径为 `runtime/artifacts/M1/code-workspace.exe`，构建、桌面和性能日志在 `runtime/`。
+- 本轮 release 已归档到运行目录之外，构建、桌面和性能日志在 `runtime/`。
 
 ## 接续
 

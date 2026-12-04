@@ -39,6 +39,10 @@ pub struct Layout {
     pub sidebar_hidden: bool,
     pub split_size: f64,
     pub git_repo: Option<String>,
+    // Defaults let older version-one layouts load without changing their saved fields.
+    pub history_open: bool,
+    pub history_ratio: f64,
+    pub history_full_width: bool,
     pub geometry: Option<Geometry>,
     pub second: Option<String>,
     pub active: Option<String>,
@@ -54,10 +58,14 @@ impl Default for Layout {
             theme_id: None,
             bookmarks: Vec::new(),
             recent_files: Vec::new(),
-            sidebar: 244.0,
+            // These are first-open dimensions. Existing layouts restore their persisted sizes.
+            sidebar: 320.0,
             sidebar_hidden: false,
             split_size: 0.5,
             git_repo: None,
+            history_open: false,
+            history_ratio: 0.40,
+            history_full_width: false,
             geometry: None,
             second: None,
             active: None,
@@ -67,10 +75,28 @@ impl Default for Layout {
     }
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+struct RecentMetadata {
+    pinned: bool,
+    opened_at: Option<u64>,
+    branch: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProject {
+    root: String,
+    #[serde(flatten)]
+    details: RecentMetadata,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Data {
     version: u32,
     recent: Vec<String>,
+    #[serde(default)]
+    recent_metadata: BTreeMap<String, RecentMetadata>,
     layouts: BTreeMap<String, Layout>,
 }
 
@@ -80,6 +106,7 @@ impl Default for Data {
         Self {
             version: 1,
             recent: Vec::new(),
+            recent_metadata: BTreeMap::new(),
             layouts: BTreeMap::new(),
         }
     }
@@ -162,19 +189,108 @@ pub fn recent(app: &AppHandle) -> Result<Vec<String>, String> {
     })
 }
 
+/// Reads recorded project metadata in pin and recency order, without touching project disks.
+pub fn recent_projects(app: &AppHandle) -> Result<Vec<RecentProject>, String> {
+    access(app, |state| {
+        let mut entries: Vec<_> = state
+            .recent
+            .iter()
+            .take(12)
+            .map(|root| RecentProject {
+                root: root.clone(),
+                details: state.recent_metadata.get(root).cloned().unwrap_or_default(),
+            })
+            .collect();
+        entries.sort_by_key(|entry| !entry.details.pinned);
+        (entries, false)
+    })
+}
+
+/// Pins a recorded root, keeping room for at least one unpinned project. Writes app settings.
+pub fn pin_recent(app: &AppHandle, root: &str, pinned: bool) -> Result<(), String> {
+    access(app, |state| {
+        if !state.recent.iter().any(|entry| entry == root) {
+            return (Err("recent_workspace_missing".into()), false);
+        }
+        let was_pinned = state
+            .recent_metadata
+            .get(root)
+            .is_some_and(|value| value.pinned);
+        if pinned
+            && !was_pinned
+            && state
+                .recent_metadata
+                .values()
+                .filter(|value| value.pinned)
+                .count()
+                >= 11
+        {
+            return (Err("recent_pins_full".into()), false);
+        }
+        state
+            .recent_metadata
+            .entry(root.to_owned())
+            .or_default()
+            .pinned = pinned;
+        (Ok(()), pinned != was_pinned)
+    })?
+}
+
+/// Records a branch observed by Git for this project's root, writing only when the value changes.
+pub fn update_recent_branch(
+    app: &AppHandle,
+    root: &str,
+    branch: Option<String>,
+) -> Result<(), String> {
+    access(app, |state| {
+        if !state.recent.iter().any(|entry| entry == root) {
+            return ((), false);
+        }
+        let metadata = state.recent_metadata.entry(root.to_owned()).or_default();
+        let changed = metadata.branch != branch;
+        metadata.branch = branch;
+        ((), changed)
+    })
+}
+
 /// Records a newly selected canonical root and optionally removes an old recent entry.
 pub fn remember(app: &AppHandle, root: String, remove: bool) -> Result<(), String> {
     access(app, |state| {
         state.recent.retain(|current| current != &root);
         if remove {
             state.layouts.remove(&root);
+            state.recent_metadata.remove(&root);
         } else {
+            let opened_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|time| time.as_secs());
+            state
+                .recent_metadata
+                .entry(root.clone())
+                .or_default()
+                .opened_at = opened_at;
             state.recent.insert(0, root);
         }
-        for expired in state.recent.iter().skip(12) {
-            state.layouts.remove(expired);
+        while state.recent.len() > 12 {
+            // Prefer retaining pins and the project just opened. Only app metadata is removed.
+            let index = state
+                .recent
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(index, value)| {
+                    *index != 0
+                        && !state
+                            .recent_metadata
+                            .get(*value)
+                            .is_some_and(|item| item.pinned)
+                })
+                .map_or(state.recent.len() - 1, |(index, _)| index);
+            let expired = state.recent.remove(index);
+            state.layouts.remove(&expired);
+            state.recent_metadata.remove(&expired);
         }
-        state.recent.truncate(12);
         ((), true)
     })
 }
@@ -208,6 +324,7 @@ pub fn write_layout(app: &AppHandle, root: String, mut layout: Layout) -> Result
         .retain(|path| files::relative(path).is_ok());
     layout.sidebar = layout.sidebar.clamp(160.0, 460.0);
     layout.split_size = layout.split_size.clamp(0.2, 0.8);
+    layout.history_ratio = layout.history_ratio.clamp(0.22, 0.65);
     if layout
         .git_repo
         .as_ref()

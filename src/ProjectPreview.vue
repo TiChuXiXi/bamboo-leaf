@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Render a bounded, read-only project image or sanitized Markdown result.
 import { onBeforeUnmount, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NSpin } from 'naive-ui'
+import { NAlert, NButton } from 'naive-ui'
 import { appearanceError, markdownPreview, rasterPreview } from './appearance-client'
 import type { ImagePreview } from './appearance-client'
 
@@ -48,7 +49,7 @@ onBeforeUnmount(() => { sequence++ })
       <NButton size="small" quaternary @click="emit('close')">关闭预览</NButton>
     </header>
     <NAlert v-if="error" type="error">{{ error }}</NAlert>
-    <NSpin v-else-if="loading" size="small" aria-label="加载预览" />
+    <BlLoading v-else-if="loading" size="small" aria-label="加载预览" />
     <div v-else-if="image" class="preview-image"><img :src="image.url" :alt="path" /></div>
     <!-- Native rendering escapes raw HTML and removes link and image destinations. -->
     <article v-else class="preview-markdown" v-html="html"></article>

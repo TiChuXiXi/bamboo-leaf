@@ -38,6 +38,14 @@ export interface DiffSide {
 export interface Comparison { left: DiffSide; right: DiffSide }
 export type DiffMode = 'working' | 'index' | 'total'
 export interface DiffTarget { path: string; mode: DiffMode }
+/** Only display preferences are retained for a hidden Diff tab, never its document snapshots. */
+export interface DiffViewState {
+  mode: DiffMode
+  display: 'side' | 'unified'
+  codec: string | null
+  top: number
+  horizontal: number[]
+}
 export type GitAction = 'stage' | 'unstage' | 'commit' | 'amend' | 'commit_push' | 'discard' | 'remove_untracked' |
   'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push' | AdvancedAction
 interface Action {

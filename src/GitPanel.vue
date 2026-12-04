@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Display live repository changes as separate working and index groups and request reviewed writes.
 import { computed, ref, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NInput, NSelect } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NDropdown, NIcon, NInput, NSelect } from 'naive-ui'
+import { ChevronDown, RefreshCw, Search } from '@lucide/vue'
+import FileTypeIcon from './FileTypeIcon.vue'
 import { advancedLabels } from './git-advanced'
 import type { Change, DiffTarget, GitAction, GitWorkspace } from './git-workspace'
 
@@ -16,23 +19,44 @@ const { repos, repo, chosen, snapshot, refs, loading, ignored, error, notice, ac
 const workPicked = ref<string[]>([])
 const indexPicked = ref<string[]>([])
 const msg = ref('')
+const amend = ref(false)
+const filter = ref('')
+const collapsed = ref<string[]>([])
+
+/** Toggles a group by ID. Changes visibility only and preserves the checked items. */
+function toggleGroup(id: string): void {
+  collapsed.value = collapsed.value.includes(id) ? collapsed.value.filter(group => group !== id) : [...collapsed.value, id]
+}
+
+/** Dispatches a menu command by key, using the current repository scope or Git refresh. */
+function selectPanelCommand(key: string): void {
+  if (key === 'discover') void props.git.discover()
+  else if (key === 'advanced') emit('advanced')
+  else if (key === 'ignored') {
+    ignored.value = !ignored.value
+    void props.git.refresh()
+  }
+}
+const activeRow = ref<{ path: string; group: string }>()
 const remote = ref<string | null>(null)
 const branch = ref<string | null>(null)
 const newBranch = ref('')
 const groups = computed(() => {
-  const changes = snapshot.value?.changes ?? []
+  const query = filter.value.trim().toLowerCase()
+  const changes = (snapshot.value?.changes ?? []).filter(row => !query || row.path.toLowerCase().includes(query))
   return [
-    { id: 'working', label: '未暂存', rows: changes.filter(row => !row.conflict && !row.untracked && !row.ignored && row.worktree !== '.') },
     { id: 'index', label: '已暂存', rows: changes.filter(row => !row.conflict && row.index !== '.') },
+    { id: 'working', label: '未暂存', rows: changes.filter(row => !row.conflict && !row.untracked && !row.ignored && row.worktree !== '.') },
     { id: 'untracked', label: '未跟踪', rows: changes.filter(row => row.untracked) },
     { id: 'conflict', label: '冲突', rows: changes.filter(row => row.conflict) },
     { id: 'ignored', label: '已忽略', rows: changes.filter(row => row.ignored) },
   ] as const
 })
-const staged = computed(() => groups.value[1].rows)
+// A display filter never narrows the Git index presented for a commit.
+const staged = computed(() => (snapshot.value?.changes ?? []).filter(row => !row.conflict && row.index !== '.'))
 const writable = computed(() => snapshot.value?.writable === true && !action.value && !loading.value && !snapshot.value?.operation)
 const repoOptions = computed(() => repos.value.map(entry => ({
-  label: entry.id || entry.root,
+  label: entry.id || entry.root.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || entry.root,
   value: entry.id,
 })))
 const localBranches = computed(() => (refs.value?.branches ?? []).filter(entry => !entry.remote))
@@ -54,6 +78,9 @@ watch(repo, () => {
   branch.value = null
   workPicked.value = []
   indexPicked.value = []
+  activeRow.value = undefined
+  amend.value = false
+  msg.value = ''
 })
 watch(() => snapshot.value?.stamp, () => {
   const changed = snapshot.value?.changes ?? []
@@ -77,6 +104,7 @@ function compare(row: Change, group: string) {
     if (path) emit('open', path)
     return
   }
+  activeRow.value = { path: row.path, group }
   emit('diff', { path: row.path, mode: group === 'index' ? 'index' : 'working' })
 }
 
@@ -131,16 +159,25 @@ async function branchAction(kind: GitAction) {
 <template>
   <aside class="git-panel" aria-label="Git 变更">
     <div class="git-panel-controls">
-      <NSelect :value="repo" size="small" :options="repoOptions" :disabled="!!action" placeholder="选择 Git 仓库"
-        aria-label="Git 仓库" @update:value="git.select" />
-      <div class="actions">
-        <NButton quaternary size="tiny" @click="git.discover()">查找仓库</NButton>
-        <NButton quaternary size="tiny" :loading="loading" @click="git.refresh()">刷新 Git</NButton>
-        <NButton v-if="repo !== null" quaternary size="tiny" @click="emit('advanced')">高级 Git</NButton>
-        <NCheckbox v-model:checked="ignored" size="small" @update:checked="git.refresh()">忽略项</NCheckbox>
+      <div class="panel-heading"><h2>工作区变更</h2></div>
+      <div class="git-repository-picker">
+        <NSelect :value="repo" size="small" :options="repoOptions" :disabled="!!action" placeholder="选择 Git 仓库" :title="chosen?.root"
+          aria-label="Git 仓库" @update:value="git.select" />
+        <NButton quaternary size="small" :loading="loading" title="刷新 Git" aria-label="刷新 Git" @click="git.refresh()"><NIcon :component="RefreshCw" /></NButton>
+      </div>
+      <div class="git-repository-picker">
+        <NInput v-model:value="filter" size="small" placeholder="筛选路径或文件名" aria-label="筛选变更">
+          <template #prefix><NIcon :component="Search" /></template>
+        </NInput>
+        <NDropdown trigger="click" :options="[{ label: '查找仓库', key: 'discover' },
+          { label: '高级 Git', key: 'advanced', disabled: repo === null }, { label: ignored ? '隐藏忽略项' : '显示忽略项', key: 'ignored' }]"
+          @select="selectPanelCommand">
+          <NButton quaternary size="small" aria-label="更多变更操作">⋯</NButton>
+        </NDropdown>
       </div>
       <NAlert v-if="error || notice" :type="error ? 'warning' : 'info'" role="status">{{ error || notice }}</NAlert>
       <div v-if="action" class="actions" role="status">
+        <BlLoading />
         <span>{{ actionName[action] }}进行中，可能正在等待系统 Git 凭据或 hooks。</span>
         <NButton size="tiny" @click="git.cancel()">取消 Git 操作</NButton>
       </div>
@@ -154,7 +191,7 @@ async function branchAction(kind: GitAction) {
         <p v-if="snapshot.operation || snapshot.limited" class="side-note">
           {{ snapshot.operation ? 'Git 操作进行中 · ' + snapshot.operation : '已达到 Git 状态显示上限' }}
         </p>
-        <div v-if="writable || action" class="actions">
+        <div v-if="workPicked.length || indexPicked.length" class="actions">
           <NButton size="tiny" :disabled="!writable || !workPicked.length" @click="git.run('stage', { paths: workPicked })">暂存所选</NButton>
           <NButton size="tiny" :disabled="!writable || !indexPicked.length" @click="git.run('unstage', { paths: indexPicked })">取消暂存所选</NButton>
         </div>
@@ -162,17 +199,23 @@ async function branchAction(kind: GitAction) {
     </div>
 
     <div v-if="snapshot" class="git-groups" aria-label="Git 状态清单">
-      <section v-for="group in groups" :key="group.id" class="git-group">
-        <h3>{{ group.label }} {{ group.rows.length }}</h3>
-        <div v-for="row in group.rows" :key="row.path" class="git-row">
+      <section v-for="group in groups" v-show="group.rows.length || (group.id !== 'conflict' && group.id !== 'ignored')" :key="group.id" class="git-group">
+        <h3><button type="button" :aria-expanded="!collapsed.includes(group.id)" @click="toggleGroup(group.id)">
+          <NIcon :component="ChevronDown" /><span>{{ group.label }} <span class="git-group-count">{{ group.rows.length }}</span></span>
+        </button></h3>
+        <div v-for="row in collapsed.includes(group.id) ? [] : group.rows" :key="row.path" class="git-row">
           <NCheckbox v-if="group.id !== 'conflict' && group.id !== 'ignored'"
             :checked="(group.id === 'index' ? indexPicked : workPicked).includes(row.path)"
             :disabled="!writable" :aria-label="group.label + ' ' + row.path"
             @update:checked="checked => choose(row.path, group.id, checked)" />
-          <NButton quaternary size="tiny" class="git-file" :title="row.original ? row.original + ' → ' + row.path : row.path"
-            @click="compare(row, group.id)">
-            <span class="file-name">{{ row.path }}</span>
-            <span class="git-kind"> {{ label(row, group.id) }}</span>
+          <NButton quaternary size="tiny" class="git-file" :aria-pressed="activeRow?.path === row.path && activeRow.group === group.id"
+            :title="row.original ? row.original + ' → ' + row.path : row.path" @click="compare(row, group.id)">
+            <template #icon><FileTypeIcon :path="row.path" /></template>
+            <span class="git-file-path">
+              <span class="file-name">{{ row.path.split('/').at(-1) }}</span>
+              <small v-if="row.path.includes('/')" class="file-name">{{ row.path.slice(0, row.path.lastIndexOf('/')) }}</small>
+            </span>
+            <span class="git-kind" :data-group="group.id">{{ label(row, group.id) }}</span>
           </NButton>
           <NButton v-if="group.id === 'working' || group.id === 'untracked'" quaternary size="tiny" aria-label="暂存文件"
             title="暂存" :disabled="!writable" @click="git.run('stage', { paths: [row.path] })">+</NButton>
@@ -183,13 +226,17 @@ async function branchAction(kind: GitAction) {
     </div>
 
     <div v-if="snapshot && chosen?.writable" class="git-panel-controls git-mutations">
-      <NInput v-model:value="msg" type="textarea" :rows="2" placeholder="提交消息" :maxlength="8192" />
-      <div class="actions">
+      <div class="git-commit-heading"><strong>提交</strong><span>{{ staged.length }} 个已暂存文件</span></div>
+      <NInput v-model:value="msg" type="textarea" :rows="3" placeholder="提交消息" :maxlength="8192" />
+      <div class="git-commit-options">
+        <NCheckbox v-model:checked="amend" size="small" :disabled="!writable || !snapshot.head">修订上次提交</NCheckbox>
         <NButton size="tiny" quaternary :disabled="!writable || !staged.length"
           @click="indexPicked = staged.map(row => row.path)">全选暂存</NButton>
-        <NButton size="tiny" secondary :disabled="!writable || !staged.length || !msg.trim()" @click="commit('commit')">提交</NButton>
-        <NButton size="tiny" :disabled="!writable || !staged.length || !msg.trim()" @click="commit('commit_push')">提交并推送</NButton>
-        <NButton size="tiny" :disabled="!writable || !snapshot.head || !msg.trim()" @click="commit('amend')">修订</NButton>
+      </div>
+      <div class="git-commit-actions">
+        <NButton size="small" type="primary" :disabled="!writable || (!amend && !staged.length) || !msg.trim()"
+          @click="commit(amend ? 'amend' : 'commit')">{{ amend ? '修订提交' : '提交' }}</NButton>
+        <NButton size="small" :disabled="!writable || amend || !staged.length || !msg.trim()" @click="commit('commit_push')">提交并推送</NButton>
       </div>
       <details class="git-refs">
         <summary>分支与远程</summary>

@@ -1,8 +1,12 @@
 // Generate application permissions and package metadata for the Windows desktop binary.
+/// Generates Tauri resources and reruns when the bundled artwork changes. Takes no arguments.
 fn main() {
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/window-icon.png");
     // The explicit command list makes every renderer command require a capability grant.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "workbench_frame",
             "pick_workspace",
             "workspace_snapshot",
             "read_document",
@@ -13,6 +17,9 @@ fn main() {
             "search_workspace",
             "cancel_search",
             "recent_workspaces",
+            "recent_project_info",
+            "set_recent_pin",
+            "relocate_recent",
             "use_recent",
             "workspace_layout",
             "save_layout",

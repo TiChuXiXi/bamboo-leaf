@@ -47,6 +47,10 @@ export interface Layout {
   sidebarHidden: boolean
   splitSize: number
   gitRepo?: string | null
+  /** Optional history preferences preserve layouts written before the dock was added. */
+  historyOpen?: boolean
+  historyRatio?: number
+  historyFullWidth?: boolean
   // Optional appearance and navigation data preserve compatibility with earlier layouts.
   themeId?: string | null
   bookmarks?: string[]
@@ -117,6 +121,10 @@ export const onFilesChanged = (listener: (batch: FileChanges) => void) =>
 /** Starts the caller's persistent watcher. The backend stops it when that window closes. */
 export const startWatcher = () => invoke<void>('watch_workspace')
 
+let searchSequence = 0
+/** Returns a unique request ID within this renderer so cancellation stays scoped to its owner. */
+export const nextSearchRequest = () => ++searchSequence
+
 /** Starts a bounded search and streams each hit to listener. Returns whether a cap was reached. */
 export function searchWorkspace(query: SearchQuery, listener: (hit: SearchHit) => void) {
   const results = new Channel<SearchHit>(listener)
@@ -128,6 +136,17 @@ export const cancelSearch = (id: number) => invoke<void>('cancel_search', { id }
 
 /** Returns the persisted recent projects, ordered by their latest open time. */
 export const recentWorkspaces = () => invoke<string[]>('recent_workspaces')
+
+export interface RecentProject { root: string; pinned: boolean; openedAt: number | null; branch: string | null }
+
+/** Returns real recent-project metadata without requesting disk or Git scans. */
+export const recentProjectInfo = () => invoke<RecentProject[]>('recent_project_info')
+
+/** Pins an existing entry in app settings. Never writes to the project folder. */
+export const setRecentPin = (root: string, pinned: boolean) => invoke<void>('set_recent_pin', { root, pinned })
+
+/** Opens a native folder picker for a stale entry and returns whether this window opened the replacement. */
+export const relocateRecent = (root: string) => invoke<boolean>('relocate_recent', { root })
 
 /** Opens or forgets a recorded root. Returns whether this window gained a workspace. */
 export const useRecent = (root: string, remove = false) => invoke<boolean>('use_recent', { root, remove })

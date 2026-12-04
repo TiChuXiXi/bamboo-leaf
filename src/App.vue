@@ -1,33 +1,41 @@
 <script setup lang="ts">
+import BlLoading from './BlLoading.vue'
 // Coordinate a single project window, its lazy file tree, editor panes and recoverable layout.
-import { FileText, Folder, FolderOpen, GitBranch, History, PanelLeft, Search, RefreshCw, Save, Settings, ListChecks } from '@lucide/vue'
+import { BookOpen, ChevronDown, Columns2, FileCode, FileDiff, Folder, FolderOpen, GitBranch, History, LocateFixed, Minus, Paintbrush, Pin, Search, RefreshCw, Save, Settings, Square, X } from '@lucide/vue'
 import {
-  NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NPopover, NSelect, NSpin, NSplit, NTree,
+  NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NPopover, NSelect, NSplit, NTree,
 } from 'naive-ui'
 import type { TreeInst, TreeOption } from 'naive-ui'
 import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { invoke } from '@tauri-apps/api/core'
+import { getVersion } from '@tauri-apps/api/app'
+import productMark from '../src-tauri/icons/icon.ico?url'
+import windowMark from '../src-tauri/icons/window-icon.png'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { useDocuments } from './documents'
 import type { DocumentTab } from './documents'
 import { useFileTree } from './file-tree'
+import FileTypeIcon from './FileTypeIcon.vue'
 import {
-  changeEntry, closeWorkspace, errorMessage, loadLayout, onFilesChanged, recentWorkspaces,
+  changeEntry, closeWorkspace, errorMessage, loadLayout, onFilesChanged, recentProjectInfo, relocateRecent, setRecentPin,
   readDocument, recoverDrafts, saveDrafts, saveLayout, startWatcher, useRecent,
 } from './ipc'
-import type { FileChanges, SearchHit } from './ipc'
+import type { FileChanges, RecentProject, SearchHit } from './ipc'
 import { cssTokens, naiveTokens, regionTokens, resolveTheme } from './theme'
 import { emptyBook, readAppearance } from './appearance-client'
 import type { AppearanceView, Theme } from './appearance-client'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
 import { useGitWorkspace } from './git-workspace'
-import type { Comparison, DiffTarget, Repository } from './git-workspace'
+import type { Comparison, DiffTarget, DiffViewState, Repository } from './git-workspace'
+import type { AdvancedPane } from './git-advanced'
 import type { FileHistoryTarget, RevisionDiff } from './git-history'
 import { useBlame } from './blame'
 
 const EditorPane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const SearchPanel = defineAsyncComponent(() => import('./SearchPanel.vue'))
+const QuickSearch = defineAsyncComponent(() => import('./QuickSearch.vue'))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiff = defineAsyncComponent(() => import('./GitDiff.vue'))
 const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
@@ -42,20 +50,211 @@ const git = useGitWorkspace()
 const reviewVisible = ref(false)
 const reviewGeneration = ref(0)
 const reviewComparison = shallowRef<{ path: string; data: Comparison }>()
-const reviewPanel = ref<{ step: (direction: number) => void; mark: () => Promise<void> }>()
+const reviewPanel = ref<InstanceType<typeof GitReview>>()
 const filePreview = shallowRef<{ path: string; kind: 'image' | 'markdown' }>()
 const previewGeneration = ref(0)
 const gitVisible = ref(false)
+const gitPanelOpened = ref(false)
+const reviewOpened = ref(false)
+const searchOpened = ref(false)
 const diffTarget = ref<DiffTarget>()
 const revisionTarget = ref<RevisionDiff>()
+interface DiffTab {
+  key: string
+  target: DiffTarget
+  revision?: RevisionDiff
+  view?: DiffViewState
+}
+const diffTabs = ref<DiffTab[]>([])
+const selectedDiff = ref<DiffTab>()
+const comparisonActive = computed(() => !!selectedDiff.value || !!reviewComparison.value)
+const tabTrack = ref<HTMLElement>()
+const tabScrollbar = ref<HTMLElement>()
+const tabScrollWidth = ref(0)
+const tabHasOverflow = ref(false)
+
+// Keep the overlay scrollbar aligned with the real tab strip. The observer follows the mounted strip.
+watch(tabTrack, (track, _previous, onCleanup) => {
+  if (!track) return
+  const update = () => {
+    tabScrollWidth.value = track.scrollWidth
+    tabHasOverflow.value = track.scrollWidth > track.clientWidth + 1
+    // The overlay may be created by this update after the next render.
+    void nextTick(syncTabScrollbar)
+  }
+  const resize = new ResizeObserver(update)
+  const mutation = new MutationObserver(update)
+  resize.observe(track)
+  mutation.observe(track, { childList: true, subtree: true, characterData: true })
+  update()
+  onCleanup(() => { resize.disconnect(); mutation.disconnect() })
+}, { flush: 'post' })
+
+/** Copies the tab strip's scroll position to the overlay. Reads and updates only this window. */
+function syncTabScrollbar() {
+  if (tabTrack.value && tabScrollbar.value) tabScrollbar.value.scrollLeft = tabTrack.value.scrollLeft
+}
+
+// Accumulate a burst of wheel events so smooth scrolling can reach every requested position.
+let tabWheelTarget = 0
+let lastTabWheel = 0
+
+/** Smoothly scrolls the tab strip from wheel input and prevents page scrolling when it overflows. */
+function scrollTabs(event: WheelEvent) {
+  const track = tabTrack.value
+  if (!track || !tabHasOverflow.value) return
+  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+  if (!delta) return
+  event.preventDefault()
+  // Wheel events may report pixels, text lines or pages depending on the input device.
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? track.clientWidth : 1
+  const now = performance.now()
+  const origin = now - lastTabWheel < 250 ? tabWheelTarget : track.scrollLeft
+  tabWheelTarget = Math.max(0, Math.min(track.scrollWidth - track.clientWidth, origin + delta * unit))
+  lastTabWheel = now
+  track.scrollTo({ left: tabWheelTarget, behavior: 'smooth' })
+}
+
+const tabMenu = computed(() => [
+  ...tabs.value.map(tab => ({ key: 'file:' + tab.path, label: leaf(tab.path) + (tab.dirty ? ' •' : '') })),
+  ...diffTabs.value.map(tab => ({ key: 'diff:' + tab.key, label: leaf(tab.target.path) + ' · ' + diffTabContext(tab) })),
+])
+
+/** Returns the comparison layer for a tab's caption. Does not read or change Git state. */
+function diffTabContext(tab: DiffTab): string {
+  return tab.revision ? '历史' : tab.target.mode === 'index' ? '暂存' : '工作区'
+}
+
+/** Selects an open document or exact comparison key from the tab menu. Updates the central view. */
+function selectTab(key: string): void {
+  if (key.startsWith('file:')) { void choose(key.slice('file:'.length)); return }
+  const tab = diffTabs.value.find(item => key === 'diff:' + item.key)
+  if (tab) activateDiff(tab)
+}
+
+/** Moves to the adjacent tab in the current strip, wrapping at its edges. Keeps document and Diff navigation separate. */
+function stepTab(direction: -1 | 1) {
+  const comparison = comparisonActive.value
+  const prefix = comparison ? 'diff:' : 'file:'
+  const entries = tabMenu.value.filter(item => item.key.startsWith(prefix))
+  if (!entries.length) return
+  const activeKey = comparison ? selectedDiff.value?.key : active.value
+  const currentIndex = entries.findIndex(item => item.key === prefix + activeKey)
+  const nextIndex = currentIndex < 0 ? (direction > 0 ? 0 : entries.length - 1)
+    : (currentIndex + direction + entries.length) % entries.length
+  const next = entries[nextIndex]
+  if (next && nextIndex !== currentIndex) selectTab(next.key)
+}
+
+/** Closes the visible surface and reuses the document's existing dirty-buffer confirmation when necessary. */
+function closeVisibleSurface() {
+  if (reviewComparison.value) reviewComparison.value = undefined
+  else if (selectedDiff.value) removeDiffTab(selectedDiff.value)
+  else if (filePreview.value) filePreview.value = undefined
+  else if (current.value) void closeTab(current.value)
+}
+
+/** Activates a tab's exact Git comparison. File and review state stay in their own owners. */
+function activateDiff(tab: DiffTab) {
+  reviewComparison.value = undefined
+  filePreview.value = undefined
+  selectedDiff.value = tab
+  diffTarget.value = tab.target
+  revisionTarget.value = tab.revision
+}
+
+/** Opens a bounded Diff tab and reuses existing display state for the same scoped comparison. */
+function openDiffTab(target: DiffTarget, revision?: RevisionDiff) {
+  const key = JSON.stringify(revision ?? [gitRepo.value, target.path, target.mode])
+  let tab = diffTabs.value.find(item => item.key === key)
+  if (!tab) {
+    tab = { key, target, revision }
+    diffTabs.value = [...diffTabs.value.slice(-11), tab]
+  }
+  activateDiff(tab)
+}
+
+/** Stores only presentation state from the mounted Diff. Never retains comparison content. */
+function retainDiff(key: string, state: DiffViewState) {
+  const tab = diffTabs.value.find(candidate => candidate.key === key)
+  if (tab) tab.view = state
+}
+
+/** Closes a specific comparison tab and selects its neighbor if it was active. */
+function removeDiffTab(tab: DiffTab) {
+  const index = diffTabs.value.findIndex(candidate => candidate.key === tab.key)
+  if (index === -1) return
+  diffTabs.value.splice(index, 1)
+  if (selectedDiff.value?.key !== tab.key) return
+  const neighbor = diffTabs.value[index] ?? diffTabs.value[index - 1]
+  if (neighbor) activateDiff(neighbor)
+  else closeDiff()
+}
 const historyVisible = ref(false)
+const historyOpened = ref(false)
+const historyFullWidth = ref(false)
+const historyMaximized = ref(false)
+// Use the concept proportions for new layouts. The persisted ratio still takes precedence.
+const historyRatio = ref(0.40)
+const workArea = ref<HTMLElement>()
+const historyDockStyle = computed(() => ({
+  '--history-ratio': (historyRatio.value * 100) + '%',
+  '--history-inset': historyFullWidth.value || overlaySidebar.value || !sidebarShown.value ? '0px' : String(shownSidebarSize.value),
+}))
 const historyTarget = ref<FileHistoryTarget>()
 const historyGeneration = ref(0)
 const blameMode = ref('line')
 const blameDialog = ref(false)
+const fileSearchNonce = ref(0)
+// Keep editor-level selectors in the same menu as other document commands.
+const languageOptions = ['', '纯文本', 'Java', 'JavaScript', 'TypeScript', 'Vue', 'Rust', 'Python', 'JSON', 'XML', 'HTML', 'SQL']
+const editorActions = computed(() => {
+  const tab = current.value
+  return [
+    { label: '另存', key: 'saveAs' }, { label: '定位', key: 'locate' },
+    { label: tab && bookmarks.value.includes(tab.path) ? '移除书签' : '添加书签', key: 'bookmark' },
+    ...(/\.(md|markdown)$/i.test(tab?.path ?? '') ? [{ label: '预览 Markdown', key: 'preview' }] : []),
+    { label: tab?.wrapped ? '关闭换行显示' : '换行显示', key: 'wrap' },
+    { label: '文件历史', key: 'history', disabled: gitRepo.value === null },
+    { label: '逐行归因', key: 'blame', disabled: !blameDocument.value },
+    { label: '归因显示方式', key: 'blame-mode', disabled: !blameDocument.value, children: blameModes.map(option => ({
+      label: option.label, key: 'blame-mode:' + option.value, disabled: blameMode.value === option.value,
+    })) },
+    { label: '语法高亮', key: 'syntax', children: languageOptions.map(value => ({
+      label: value || '自动高亮', key: 'syntax:' + value, disabled: tab?.languageName === value,
+    })) },
+  ]
+})
+
+/** Runs the active editor's context command, reusing normal document and Git entry points. */
+function selectEditorAction(action: string) {
+  const tab = current.value
+  if (!tab) return
+  if (action.startsWith('syntax:')) {
+    const language = action.slice('syntax:'.length)
+    if (languageOptions.includes(language)) tab.languageName = language
+    return
+  }
+  if (action.startsWith('blame-mode:')) {
+    const mode = blameModes.find(option => 'blame-mode:' + option.value === action)
+    if (mode) blameMode.value = mode.value
+    return
+  }
+  switch (action) {
+    case 'saveAs': void chooseOperation('saveAs'); break
+    case 'locate': void locate(tab.path); break
+    case 'bookmark': toggleBookmark(tab.path); break
+    case 'preview': openPreview(tab.path, 'markdown'); break
+    case 'wrap': tab.wrapped = !tab.wrapped; break
+    case 'history': void showFileHistory(); break
+    case 'blame': blameDialog.value = true; break
+  }
+}
 let historyNonce = 0
 const advancedOpen = ref(false)
 const advancedSource = ref<string>()
+const advancedPane = ref<AdvancedPane>('operations')
 const conflictPath = ref<string>()
 const conflictDirty = ref(false)
 const gitRepo = git.repo
@@ -66,27 +265,44 @@ const gitCounts = computed(() => {
   if (!current) return null
   return {
     staged: current.changes.filter(row => !row.conflict && row.index !== '.').length,
-    unstaged: current.changes.filter(row => !row.conflict && row.worktree !== '.').length,
+    unstaged: current.changes.filter(row => !row.conflict && !row.untracked && !row.ignored && row.worktree !== '.').length,
     untracked: current.changes.filter(row => row.untracked).length,
+    conflicts: current.changes.filter(row => row.conflict).length,
   }
 })
 const ws = useWorkspace()
 const documents = useDocuments()
 const tree = useFileTree()
 const { tabs, active, second, loading, error } = documents
+
+// Reveal the active tab after a file or comparison switches, without scrolling any ancestor pane.
+watch([active, selectedDiff, reviewComparison], async () => {
+  await nextTick()
+  const track = tabTrack.value
+  const tab = track?.querySelector<HTMLElement>('.editor-tab.active')
+  if (!track || !tab) return
+  const visible = track.getBoundingClientRect()
+  const selected = tab.getBoundingClientRect()
+  if (selected.left < visible.left) track.scrollLeft += selected.left - visible.left
+  if (selected.right > visible.right) track.scrollLeft += selected.right - visible.right
+})
 const { data: nodes, limited: treeLimited, selected, expanded, generated } = tree
 const treeView = ref<TreeInst>()
 const appearance = ref<Appearance>('light')
 const appearanceView = shallowRef<AppearanceView>({ book: emptyBook(), revision: '', warning: null })
 const themeId = ref<string | null>(null)
 const settingsOpen = ref(false)
+const settingsSection = ref<'simple' | 'behavior'>('simple')
+const settingsPanel = ref<{ canClose: () => Promise<boolean> }>()
 const previewChoice = shallowRef<{ selection: string; draft?: Theme }>()
 const scheme = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(scheme.matches)
 const bookmarks = ref<string[]>([])
 const recentFiles = ref<string[]>([])
-const sideSize = ref<number | string>('244px')
+const sideSize = ref<number | string>('320px')
 const sidebarHidden = ref(false)
+const integratedFrame = ref(false)
+const viewportWidth = ref(window.innerWidth)
 const splitSize = ref<number | string>(0.5)
 const appearanceOptions = [
   { label: '浅色', value: 'light' }, { label: '深色', value: 'dark' }, { label: '暖色', value: 'warm' },
@@ -96,8 +312,85 @@ const selectedTheme = computed(() => themeId.value ?? behavior.value.defaultThem
 const activeTheme = computed(() => resolveTheme(
   previewChoice.value?.selection ?? selectedTheme.value, appearanceView.value.book.themes, systemDark.value, previewChoice.value?.draft,
 ))
-const quickTheme = computed(() => appearanceOptions.some(item => item.value === selectedTheme.value) ? selectedTheme.value : null)
+const toolbarMenu = [
+  { label: '打开文件夹   Ctrl+O', key: 'open' },
+  { label: '复制项目路径', key: 'copy-root' },
+  { label: '关闭项目窗口', key: 'close' },
+  ...appearanceOptions.map(option => ({ label: option.label + '主题', key: option.value })),
+]
+// The branch and synchronization menus share the same repository command dispatcher.
+const syncMenu = [{ label: '获取 Fetch', key: 'fetch' }, { label: '快进拉取', key: 'pull' }, { label: '推送', key: 'push' }]
+const gitMenu = [
+  { label: '分支', key: 'refs' },
+  { label: '合并分支', key: 'merge' }, { label: '变基', key: 'rebase' },
+  { label: 'Stash', key: 'stash' }, { label: '标签', key: 'tags' }, { label: '管理远程仓库', key: 'remotes' },
+  ...syncMenu,
+  { label: '高级 Git', key: 'advanced' }, { label: '变更审阅', key: 'review' },
+]
+
+/** Runs a repository command with the same dirty-buffer and snapshot checks as the Git panel. */
+function selectGitMenu(key: string) {
+  if (key === 'advanced') { openAdvanced(); return }
+  if (key === 'review') { toggleReview(); return }
+  if (key === 'refs' || key === 'merge' || key === 'rebase' || key === 'stash' || key === 'tags' || key === 'remotes') {
+    openAdvanced(undefined, key)
+    return
+  }
+  const snapshot = gitSnapshot.value
+  if (!snapshot?.writable || git.action.value || snapshot.operation) return
+  if (key === 'pull' && dirtyPaths.value.length) { status.value = '请先处理未保存文件，再拉取。'; return }
+  if (key === 'fetch' || key === 'pull' || key === 'push') void git.run(key, {}, snapshot.stamp)
+}
+
+/** Dispatches a compact toolbar entry. Reuses the same actions as the full-width toolbar. */
+function selectToolbarEntry(key: string) {
+  if (key === 'open') void ws.pick()
+  else if (key === 'copy-root' && ws.snapshot) void navigator.clipboard.writeText(ws.snapshot.root).catch(report)
+  else if (key === 'close') void closeWindow()
+  else if (key === 'light' || key === 'dark' || key === 'warm') setQuickTheme(key)
+}
 const styles = computed(() => cssTokens(activeTheme.value))
+const logicalWidth = computed(() => viewportWidth.value / (Number(styles.value['--ui-scale']) || 1))
+const compactSidebar = computed(() => logicalWidth.value < 960)
+const shownSidebarSize = computed(() => compactSidebar.value ? '200px' : sideSize.value)
+const overlaySidebar = computed(() => logicalWidth.value < 760)
+const overlayOpened = ref(false)
+const sidebarShown = computed(() => overlaySidebar.value ? overlayOpened.value : !sidebarHidden.value)
+const workspaceName = computed(() => leaf(ws.snapshot?.root.replaceAll('\\', '/') ?? ''))
+const treeMenu = ref<{ x: number; y: number }>()
+
+/** Opens the side panel in the current geometry without saving an automatic narrow-window state. */
+function revealSidebar() {
+  if (overlaySidebar.value) overlayOpened.value = true
+  else sidebarHidden.value = false
+}
+
+/** Switches the active side tool or collapses it if the same tool was clicked. */
+function switchTool(tool: 'files' | 'changes' | 'search') {
+  const activeTool = search.value ? 'search' : gitVisible.value || reviewVisible.value ? 'changes' : 'files'
+  if (sidebarShown.value && activeTool === tool) {
+    if (overlaySidebar.value) overlayOpened.value = false
+    else sidebarHidden.value = true
+    return
+  }
+  closeReview()
+  search.value = tool === 'search'
+  gitVisible.value = tool === 'changes'
+  if (search.value) searchScope.value = ''
+  revealSidebar()
+}
+
+/** Exposes the existing scoped search through the workbench toolbar. */
+function openSearch() {
+  closeReview()
+  search.value = true
+  searchScope.value = ''
+  gitVisible.value = false
+  revealSidebar()
+}
+
+/** Records the space available to the current window. Does not write saved panel preferences. */
+function updateViewport() { viewportWidth.value = window.innerWidth }
 const naive = computed(() => naiveTokens(activeTheme.value))
 const regions = computed(() => ({
   title: regionTokens(activeTheme.value, 'title'), tools: regionTokens(activeTheme.value, 'tools'),
@@ -111,8 +404,103 @@ const navigation = computed(() => [
   { type: 'group' as const, label: '书签', key: 'bookmarks', children: bookmarks.value.map(path => ({ label: path, key: 'bookmark:' + path })) },
   { type: 'group' as const, label: '最近文件', key: 'recent', children: recentFiles.value.map(path => ({ label: path, key: 'recent:' + path })) },
 ].filter(entry => entry.children.length))
-const recent = ref<string[]>([])
+const recent = ref<RecentProject[]>([])
+const recentFilter = ref('')
+const recentSearch = ref<InstanceType<typeof NInput>>()
+const selectedRecentRoot = ref<string>()
+const invalidRecent = ref(new Set<string>())
+const appVersion = ref('')
+const filteredRecent = computed(() => {
+  const query = recentFilter.value.trim().toLowerCase()
+  return recent.value.filter(item => item.root.toLowerCase().includes(query))
+})
+// Assign a real key even for the default selection, and only change it when filtering or removal hides it.
+watch(filteredRecent, items => {
+  if (!items.some(item => item.root === selectedRecentRoot.value)) selectedRecentRoot.value = items[0]?.root
+}, { flush: 'sync' })
+const selectedRecent = computed(() => filteredRecent.value.find(item => item.root === selectedRecentRoot.value))
+
+const projectTones = ['type', 'keyword', 'accent', 'warning', 'function', 'success'] as const
+const recentClock = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' })
+
+/** Returns initials for the recent project name and a stable accent derived from its path. */
+function projectMonogram(root: string): { text: string; tone: string } {
+  const name = leaf(root.replaceAll('\\', '/'))
+  const words = name.split(/[\s_.-]+/).filter(Boolean)
+  const text = words.length > 1 ? words.slice(0, 2).map(word => Array.from(word)[0]).join('') : Array.from(name).slice(0, 2).join('')
+  const id = [...root.toLowerCase()].reduce((sum, character) => sum + character.codePointAt(0)!, 0)
+  return { text: text.toUpperCase(), tone: projectTones[id % projectTones.length]! }
+}
+
+/** Formats a saved open time relative to this view. Leaves the exact time in the row tooltip. */
+function recentTime(seconds: number): string {
+  const minutes = Math.max(0, Math.floor((Date.now() / 1000 - seconds) / 60))
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return recentClock.format(-minutes, 'minute')
+  if (minutes < 1440) return recentClock.format(-Math.floor(minutes / 60), 'hour')
+  if (minutes < 10080) return recentClock.format(-Math.floor(minutes / 1440), 'day')
+  return new Date(seconds * 1000).toLocaleDateString('zh-CN')
+}
+
+/** Moves the active recent project by key. Search keeps its focus while row navigation follows the active row. */
+function recentKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  const searchField = target instanceof HTMLInputElement && !!target.closest('.welcome-list-heading')
+  const projectRow = target.closest<HTMLButtonElement>('.welcome-project')
+  const items = filteredRecent.value
+  const activeProject = selectedRecent.value
+  if ((!searchField && !projectRow) || !activeProject) return
+  if (event.key === 'Enter' && searchField) {
+    event.preventDefault()
+    void recentAction(activeProject.root)
+    return
+  }
+  const index = items.indexOf(activeProject)
+  const choices: Record<string, number> = { ArrowUp: index - 1, ArrowDown: index + 1 }
+  if (projectRow) { choices.Home = 0; choices.End = items.length - 1 }
+  const next = choices[event.key]
+  if (next === undefined) return
+  const item = items[Math.min(items.length - 1, Math.max(0, next))]
+  if (!item) return
+  event.preventDefault()
+  selectedRecentRoot.value = item.root
+  const list = target.closest('.welcome-projects')
+  void nextTick(() => {
+    const row = list?.querySelector('[data-recent="active"]')
+    if (projectRow) row?.querySelector<HTMLButtonElement>('.welcome-project')?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+/** Opens the selected project's existing action menu when its row receives a context click. */
+function showRecentMenu(event: MouseEvent, root: string) {
+  selectedRecentRoot.value = root
+  const row = event.currentTarget
+  if (row instanceof HTMLElement) row.querySelector<HTMLElement>('button[aria-haspopup]')?.click()
+}
+
+/** Applies a welcome list action to an existing recorded project and reloads the list on success. */
+async function recentMenu(item: RecentProject, action: string) {
+  try {
+    if (action === 'pin') await setRecentPin(item.root, !item.pinned)
+    else if (action === 'remove') await useRecent(item.root, true)
+    else if (action === 'locate' && await relocateRecent(item.root)) await ws.refresh()
+    await loadRecent()
+  } catch (failure) {
+    if (String(failure) === 'recent_pins_full') status.value = '已置顶 11 个项目，请先取消一个置顶。'
+    else report(failure)
+  }
+}
 const search = ref(false)
+const quickSearchOpen = ref(false)
+
+/** Closes quick navigation and opens one selected document through the normal editor path. */
+function openQuickResult(path: string) {
+  quickSearchOpen.value = false
+  void choose(path)
+}
 const searchScope = ref('')
 const filter = ref('')
 const status = ref('')
@@ -143,15 +531,25 @@ const jump = ref<{ path: string; line: number; column: number; end: number; id: 
 const selectedPath = computed(() => selected.value[0] ?? '')
 const selectedNode = ref<TreeOption>()
 const dirtyPaths = computed(() => tabs.value.filter(tab => tab.dirty).map(tab => tab.path))
+// Preserve the Git status code and its layer in every tree marker.
 const gitMarks = computed(() => {
-  const labels = new Map<string, string>()
+  const labels = new Map<string, { text: string; title: string; layer: string }>()
   for (const row of gitSnapshot.value?.changes ?? []) {
     const path = projectGitPath(row.path)
     const original = row.original ? projectGitPath(row.original) : null
-    const state = row.conflict ? '冲突' : row.untracked ? '新增' : row.ignored ? '忽略'
-      : [row.index !== '.' ? '暂 ' + row.index : '', row.worktree !== '.' ? '工 ' + row.worktree : ''].filter(Boolean).join(' · ')
-    if (path && state) labels.set(path, state)
-    if (original && original !== path) labels.set(original, '已移动')
+    const indexed = row.index !== '.' && !row.untracked && !row.ignored
+    const working = row.worktree !== '.' && !row.untracked && !row.ignored
+    const title = [indexed && '已暂存 ' + row.index, working && '未暂存 ' + row.worktree].filter(Boolean).join(' · ')
+    if (path) {
+      if (row.conflict) labels.set(path, { text: '!', title: '冲突', layer: 'conflict' })
+      else if (row.untracked) labels.set(path, { text: 'A', title: '未跟踪', layer: 'untracked' })
+      else if (row.ignored) labels.set(path, { text: 'I', title: '已忽略', layer: 'ignored' })
+      else if (indexed || working) labels.set(path, {
+        text: indexed && working ? row.index + ' · ' + row.worktree : indexed ? row.index : row.worktree,
+        title, layer: working ? 'working' : 'index',
+      })
+    }
+    if (original && original !== path) labels.set(original, { text: 'R', title: '已移动', layer: 'working' })
   }
   return labels
 })
@@ -188,10 +586,11 @@ let batchWaiting: FileChanges | undefined
 let closing = false
 let preventPollUntil = 0
 
-/** Opens preferences after reading the current library revision and reports a native failure. */
-async function openSettings() {
+/** Opens the requested preferences section in the current window after loading stored settings. */
+async function openSettings(section: 'simple' | 'behavior' = 'simple') {
   try {
     await reloadAppearance()
+    settingsSection.value = section
     settingsOpen.value = true
   } catch (failure) { report(failure) }
 }
@@ -211,11 +610,18 @@ function setQuickTheme(value: Appearance) {
 }
 
 /** Saves the selected scope after a native settings update and dismisses the preview. */
-function applySettings(view: AppearanceView, selection: string | null) {
+async function applySettings(view: AppearanceView, selection: string | null) {
   appearanceView.value = view
+  const previous = themeId.value
   themeId.value = selection
   if (!selection && !behavior.value.defaultTheme) appearance.value = 'light'
-  closeSettings()
+  try {
+    if (ws.snapshot) await persist(true)
+    previewChoice.value = undefined
+  } catch (failure) {
+    themeId.value = previous
+    throw failure
+  }
 }
 
 /** Dismisses the settings draft, allowing the saved selection to become active. */
@@ -249,7 +655,7 @@ function toggleReview() {
   filePreview.value = undefined
   search.value = false
   gitVisible.value = false
-  sidebarHidden.value = false
+  revealSidebar()
   reviewVisible.value = true
 }
 
@@ -278,7 +684,10 @@ function report(failure: unknown) { status.value = errorMessage(failure) }
 
 /** Reads persisted recent roots for the launcher. */
 async function loadRecent() {
-  try { recent.value = await recentWorkspaces() } catch (failure) { report(failure) }
+  try {
+    recent.value = await recentProjectInfo()
+
+  } catch (failure) { report(failure) }
 }
 
 /** Opens or removes a previously selected project, refreshing the current window when needed. */
@@ -287,7 +696,12 @@ async function recentAction(root: string, remove = false) {
   try {
     if (await useRecent(root, remove)) await ws.refresh()
     if (remove) await loadRecent()
-  } catch (failure) { report(failure) }
+  } catch (failure) {
+    if (String(failure).startsWith('folder_')) {
+      invalidRecent.value = new Set([...invalidRecent.value, root])
+      status.value = '无法打开这个项目。可以在项目菜单中重新定位或移除记录。'
+    } else report(failure)
+  }
 }
 
 /** Returns the directory portion of a relative path, including the empty project root. */
@@ -298,7 +712,35 @@ function leaf(path: string) { return path.split('/').at(-1) ?? path }
 
 /** Renders the directory/file icon for an already available virtual tree option. */
 function treePrefix({ option }: { option: Record<string, unknown> }) {
-  return h(NIcon, { component: option.entryKind === 'directory' ? Folder : FileText })
+  const path = String(option.key ?? '')
+  const directory = option.entryKind === 'directory'
+  return h(FileTypeIcon, { path, directory, expanded: directory && expanded.value.includes(path) })
+}
+
+/** Binds a row tooltip and scoped right-click menu. Does not open or alter files. */
+function treeNodeProps({ option }: { option: TreeOption }) {
+  const key = typeof option.key === 'string' ? option.key : ''
+  return {
+    title: key,
+    onContextmenu(event: MouseEvent) {
+      if (!key || option.entryKind === 'more') return
+      event.preventDefault()
+      selected.value = [key]
+      selectedNode.value = option
+      treeMenu.value = { x: event.clientX, y: event.clientY }
+    },
+  }
+}
+
+/** Applies a chosen tree context entry through the same guarded operation dispatcher. */
+function selectTreeAction(action: string) {
+  treeMenu.value = undefined
+  if (action === 'open' && selectedNode.value?.entryKind === 'file') void choose(selectedPath.value)
+  else if (action === 'generated') {
+    generated.value = !generated.value
+    void tree.reset().catch(report)
+  } else if (action === 'fold') expanded.value = []
+  else void chooseOperation(action)
 }
 
 /** Maps a Git-repository-relative path into this workspace's visible tree and editor scope. */
@@ -342,9 +784,10 @@ async function showFileHistory(path?: string, oid?: string, original?: string | 
 }
 
 /** Opens advanced Git for this repository with an optional previously selected commit. */
-function openAdvanced(source?: string) {
+function openAdvanced(source?: string, pane: AdvancedPane = 'operations') {
   if (gitRepo.value === null) return
   advancedSource.value = source
+  advancedPane.value = pane
   advancedOpen.value = true
 }
 
@@ -373,12 +816,12 @@ function openStashDiff(revision: RevisionDiff) {
 function showRevision(revision: RevisionDiff) {
   closeDiff()
   filePreview.value = undefined
-  revisionTarget.value = revision
-  diffTarget.value = { path: revision.path ?? revision.oldPath ?? '', mode: 'index' }
+  openDiffTab({ path: revision.path ?? revision.oldPath ?? '', mode: 'index' }, revision)
 }
 
 /** Returns from any Diff or historical snapshot to the existing live editor tab. */
 function closeDiff() {
+  selectedDiff.value = undefined
   diffTarget.value = undefined
   revisionTarget.value = undefined
   reviewComparison.value = undefined
@@ -386,26 +829,44 @@ function closeDiff() {
 
 /** Opens or collapses the bottom history panel for the current Git repository. */
 function toggleHistory() {
-  historyTarget.value = undefined
   historyVisible.value = !historyVisible.value
+}
+
+/** Resizes history using the current workspace height. Saved ratio stays independent of viewport size. */
+function resizeHistory(event: PointerEvent) {
+  const handle = event.currentTarget
+  const area = workArea.value?.getBoundingClientRect()
+  if (!(handle instanceof HTMLElement) || !area || historyMaximized.value) return
+  const controller = new AbortController()
+  handle.setPointerCapture(event.pointerId)
+  handle.addEventListener('pointermove', move => {
+    historyRatio.value = Math.max(0.22, Math.min(0.65, (area.bottom - move.clientY) / area.height))
+  }, { signal: controller.signal })
+  handle.addEventListener('lostpointercapture', () => controller.abort(), { once: true, signal: controller.signal })
+}
+
+/** Resizes the dock in keyboard steps and consumes only its own navigation keys. */
+function resizeHistoryByKey(event: KeyboardEvent) {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  historyRatio.value = Math.max(0.22, Math.min(0.65, historyRatio.value + (event.key === 'ArrowUp' ? 0.04 : -0.04)))
 }
 
 /** Shows index and working codes separately beside a virtual file-tree row. */
 function treeSuffix({ option }: { option: Record<string, unknown> }) {
   if (typeof option.key !== 'string') return
   const mark = gitMarks.value.get(option.key)
-  return mark ? h('span', { class: 'tree-git-mark', title: mark }, mark) : undefined
+  return mark ? h('span', { class: 'tree-git-mark', title: mark.title, 'aria-label': mark.title, 'data-git-layer': mark.layer }, mark.text) : undefined
 }
 
 /** Opens Git comparisons without changing any of the existing editor tabs. */
 function showDiff(target: DiffTarget) {
   closeReview()
   filePreview.value = undefined
-  revisionTarget.value = undefined
-  diffTarget.value = target
+  openDiffTab(target)
   gitVisible.value = true
   search.value = false
-  sidebarHidden.value = false
+  revealSidebar()
 }
 
 /** Moves the comparison to a neighboring row in the same comparison group. */
@@ -461,6 +922,7 @@ async function locate(path: string) {
     search.value = false
     gitVisible.value = false
     closeReview()
+    revealSidebar()
     filter.value = ''
     await tree.locate(path)
     await nextTick()
@@ -644,19 +1106,21 @@ async function refreshAll() {
 }
 
 /** Persists the latest bounded set of tab positions and layout without writing document content. */
-function persist() {
+function persist(propagateFailure = false) {
   if (!layoutReady) return lastPersist
   if (layoutTimer) clearTimeout(layoutTimer)
   const value = {
-    appearance: appearance.value, sidebar: parseFloat(String(sideSize.value)) || 244,
+    appearance: appearance.value, sidebar: parseFloat(String(sideSize.value)) || 300,
     sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
     gitRepo: gitRepo.value, themeId: themeId.value, bookmarks: bookmarks.value, recentFiles: recentFiles.value,
+    historyOpen: historyVisible.value, historyRatio: historyRatio.value, historyFullWidth: historyFullWidth.value,
     tabs: tabs.value.map(tab => ({
       path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
     })), expanded: expanded.value.slice(0, 128),
   }
-  lastPersist = lastPersist.then(() => saveLayout(value)).catch(report)
-  return lastPersist
+  const write = lastPersist.then(() => saveLayout(value))
+  lastPersist = write.catch(report)
+  return propagateFailure ? write : lastPersist
 }
 
 /** Serializes local recovery writes. Clearing on confirmed close prevents discarded edits from returning. */
@@ -686,6 +1150,9 @@ async function initialize() {
     sideSize.value = layout.sidebar + 'px'
     sidebarHidden.value = layout.sidebarHidden
     splitSize.value = layout.splitSize
+    historyRatio.value = layout.historyRatio ?? 0.40
+    historyFullWidth.value = layout.historyFullWidth ?? false
+    historyVisible.value = layout.historyOpen ?? false
     for (const path of layout.expanded) {
       try { await tree.load(path); expanded.value.push(path) } catch { /* Stale folder. */ }
     }
@@ -702,11 +1169,20 @@ async function initialize() {
   try { await startWatcher() } catch (failure) { status.value = '文件监听不可用。聚焦窗口或手动刷新可核对磁盘。' + errorMessage(failure) }
 }
 
+/** Dispatches a keyboard-activatable window button through the CURRENT Tauri window. */
+function captionAction(action: 'minimize' | 'maximize' | 'close') {
+  const desktop = getCurrentWindow()
+  const request = action === 'minimize' ? desktop.minimize()
+    : action === 'maximize' ? desktop.toggleMaximize() : desktop.close()
+  void request.catch(report)
+}
+
 /** Handles the window close request, retaining open work when the user cancels. */
 async function closeWindow() {
   if (closing) return
   closing = true
   try {
+    if (settingsPanel.value && !(await settingsPanel.value.canClose())) return
     if (git.action.value && !(await confirmAction('关闭窗口将取消正在运行的 Git 任务。请重新打开仓库核对已发生的变更。'))) return
     if (git.action.value) git.cancel()
     if (tabs.value.some(tab => tab.saving)) { status.value = '请等文件保存完成。'; return }
@@ -721,26 +1197,37 @@ async function closeWindow() {
 
 /** Handles project shortcuts independently of the active input component. */
 function keyboard(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || settingsOpen.value || confirmDialog.value || quickSearchOpen.value ||
+      advancedOpen.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
   const key = event.key.toLowerCase()
-  if (reviewVisible.value && sidebarHidden.value === false && !settingsOpen.value && !confirmDialog.value &&
+  if (reviewVisible.value && sidebarShown.value && !settingsOpen.value && !confirmDialog.value &&
       event.altKey && !event.ctrlKey && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)) {
     if (key === 'arrowup' || key === 'arrowdown') { event.preventDefault(); reviewPanel.value?.step(key === 'arrowup' ? -1 : 1) }
     else if (key === 'enter') { event.preventDefault(); void reviewPanel.value?.mark() }
     return
   }
   if (!event.ctrlKey || event.altKey) return
-  if (key === 's' && current.value) { event.preventDefault(); void documents.save(current.value) }
-  else if (key === 'o') { event.preventDefault(); void ws.pick() }
+  if (key === 's' && ws.snapshot) {
+    event.preventDefault()
+    if (!comparisonActive.value && !filePreview.value && current.value) void documents.save(current.value)
+  } else if (key === 'o') { event.preventDefault(); void ws.pick() }
+  else if (key === 'f' && !event.shiftKey && !ws.snapshot) { event.preventDefault(); recentSearch.value?.focus() }
   else if (key === 'r' && event.shiftKey && behavior.value.reviewShortcut && gitRepo.value !== null) {
     event.preventDefault()
     toggleReview()
-  } else if (key === 'p' || (key === 'f' && event.shiftKey)) {
+  } else if (key === 'p' && ws.snapshot && !settingsOpen.value && !confirmDialog.value) {
     event.preventDefault()
-    search.value = true
-    gitVisible.value = false
-    closeReview()
-    searchScope.value = ''
-  } else if (key === 'w' && current.value) { event.preventDefault(); void closeTab(current.value) }
+    quickSearchOpen.value = true
+  } else if (key === 'f' && event.shiftKey && ws.snapshot && !settingsOpen.value) {
+    event.preventDefault()
+    openSearch()
+  } else if (ws.snapshot && !event.shiftKey && (key === 'pageup' || key === 'pagedown')) {
+    event.preventDefault()
+    stepTab(key === 'pageup' ? -1 : 1)
+  } else if (key === 'w' && (comparisonActive.value || filePreview.value || current.value)) {
+    event.preventDefault()
+    closeVisibleSurface()
+  }
 }
 
 /** Reconciles open files when focus returns after a missed notification. */
@@ -754,12 +1241,20 @@ function focusedWindow() {
 }
 
 watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
-watch(gitRepo, () => { closeDiff(); historyTarget.value = undefined; if (gitRepo.value === null) closeReview() })
+watch(gitRepo, () => { closeDiff(); diffTabs.value = []; historyTarget.value = undefined; if (gitRepo.value === null) closeReview() })
 watch(() => [active.value, second.value], () => { blameDialog.value = false })
+watch(gitVisible, shown => { if (shown) gitPanelOpened.value = true })
+watch(reviewVisible, shown => { if (shown) reviewOpened.value = true })
+watch(search, shown => { if (shown) searchOpened.value = true })
+watch(historyVisible, value => {
+  if (value) historyOpened.value = true
+  else historyMaximized.value = false
+})
 watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
 watch(() => gitSnapshot.value?.stamp, () => { if (reviewVisible.value) reviewGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
-  themeId.value, bookmarks.value.join('\0'), recentFiles.value.join('\0'),
+  themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value,
+  bookmarks.value.join('\0'), recentFiles.value.join('\0'),
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
   if (layoutTimer) clearTimeout(layoutTimer)
@@ -773,6 +1268,9 @@ watch(() => tabs.value.map(tab => [tab.path, tab.dirty, tab.state.doc]), () => {
 onMounted(async () => {
   window.addEventListener('keydown', keyboard)
   window.addEventListener('focus', focusedWindow)
+  window.addEventListener('resize', updateViewport)
+  // The OS frame may remain in use if composition is unavailable on this desktop.
+  void invoke<boolean>('workbench_frame').then(value => { integratedFrame.value = value }).catch(() => {})
   scheme.addEventListener('change', systemThemeChanged)
   try {
     subscriptions = await Promise.all([
@@ -788,6 +1286,7 @@ onMounted(async () => {
     ])
   } catch (failure) { report(failure) }
   void loadRecent()
+  void getVersion().then(value => { appVersion.value = value }).catch(report)
   await reloadAppearance().catch(report)
   await ws.refresh()
 })
@@ -797,137 +1296,238 @@ onBeforeUnmount(() => {
   subscriptions.forEach(unlisten => unlisten())
   window.removeEventListener('keydown', keyboard)
   window.removeEventListener('focus', focusedWindow)
+  window.removeEventListener('resize', updateViewport)
   scheme.removeEventListener('change', systemThemeChanged)
 })
 </script>
 
 <template>
   <NConfigProvider :theme="naive.theme" :theme-overrides="naive.overrides" inline-theme-disabled>
-    <div class="workbench" :style="styles">
+    <div class="workbench" :style="styles" :class="{ 'with-native-caption': integratedFrame }">
       <WallpaperLayer v-if="activeTheme.theme?.wallpaper?.enabled" :wallpaper="activeTheme.theme.wallpaper" @asset-error="status = $event" />
-      <header class="toolbar" :style="regions.title">
-        <NButton size="small" secondary :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
-          <template #icon><NIcon :component="FolderOpen" /></template>
-          打开文件夹
-        </NButton>
-        <template v-if="ws.snapshot">
-          <NButton size="small" quaternary title="切换侧栏" aria-label="切换侧栏" @click="sidebarHidden = !sidebarHidden">
-            <template #icon><NIcon :component="PanelLeft" /></template>
+      <header class="toolbar" :style="regions.title" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+        <!-- The search field and actions never overlap the native caption hit-test area. -->
+        <div class="toolbar-project" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+          <div class="app-brand" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+            <img class="caption-brand" :src="windowMark" width="26" height="26" alt="" />
+            <strong>BambooLeaf</strong>
+          </div>
+          <NDropdown v-if="ws.snapshot" trigger="click" :options="toolbarMenu" @select="selectToolbarEntry">
+            <NButton quaternary size="small" class="project-picker" :title="ws.snapshot.root" aria-label="项目菜单">
+              <span class="file-name">{{ workspaceName }}</span><NIcon :component="ChevronDown" />
+            </NButton>
+          </NDropdown>
+        </div>
+        <div v-if="ws.snapshot" class="toolbar-search" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+          <NButton size="small" secondary title="查找文件 (Ctrl+P)" aria-label="查找文件" @click="quickSearchOpen = true">
+            <NIcon :component="Search" /><span>搜索文件</span><kbd>Ctrl+P</kbd>
           </NButton>
-          <NButton size="small" quaternary title="刷新" aria-label="刷新" @click="refreshAll">
-            <template #icon><NIcon :component="RefreshCw" /></template>
+        </div>
+        <div v-else class="caption-drag" :data-tauri-drag-region="integratedFrame ? '' : undefined" />
+        <div class="toolbar-commands" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+          <NDropdown v-if="gitRepo !== null" trigger="click" :options="gitMenu" @select="selectGitMenu">
+            <NButton size="small" secondary class="toolbar-branch" aria-label="分支与同步" :title="gitSnapshot?.branch ?? 'Git'">
+              <NIcon :component="GitBranch" /><span class="toolbar-extra file-name">{{ gitSnapshot?.branch ?? 'Git' }}</span><NIcon :component="ChevronDown" />
+            </NButton>
+          </NDropdown>
+          <NDropdown v-if="gitRepo !== null" trigger="click" :options="syncMenu" @select="selectGitMenu">
+            <NButton size="small" quaternary title="同步" aria-label="同步" class="toolbar-sync">
+              <NIcon :component="RefreshCw" /><span class="toolbar-extra">同步</span>
+              <span v-if="gitSnapshot?.ahead" class="sync-count">↑{{ gitSnapshot.ahead }}</span>
+              <span v-if="gitSnapshot?.behind" class="sync-count">↓{{ gitSnapshot.behind }}</span>
+            </NButton>
+          </NDropdown>
+          <NButton v-if="!ws.snapshot" quaternary size="small" title="打开文件夹" aria-label="打开文件夹" :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
+            <NIcon :component="FolderOpen" />
           </NButton>
-          <NButton size="small" quaternary title="搜索项目" aria-label="搜索项目"
-            @click="search = !search; gitVisible = false; closeReview(); sidebarHidden = false; searchScope = ''">
-            <template #icon><NIcon :component="Search" /></template>
+          <NButton quaternary size="small" title="工作台设置" :aria-label="ws.snapshot ? '顶栏设置' : '工作台设置'" @click="openSettings()">
+            <NIcon :component="Settings" />
           </NButton>
-          <NButton size="small" quaternary title="Git 变更" aria-label="Git 变更"
-            @click="gitVisible = !gitVisible; search = false; closeReview(); sidebarHidden = false">
-            <template #icon><NIcon :component="GitBranch" /></template>
-          </NButton>
-          <NButton v-if="gitRepo !== null" size="small" quaternary title="Git 历史" aria-label="Git 历史" @click="toggleHistory">
-            <template #icon><NIcon :component="History" /></template>
-          </NButton>
-          <NButton v-if="gitRepo !== null" size="small" quaternary @click="openAdvanced()">高级 Git</NButton>
-          <NButton size="small" quaternary :disabled="gitRepo === null"
-            :title="gitRepo === null ? '当前目录无可用 Git 仓库，变更审阅不可用' : '变更审阅'" @click="toggleReview">
-            <template #icon><NIcon :component="ListChecks" /></template>变更审阅
-          </NButton>
-          <span class="root-path" :title="ws.snapshot.root">{{ ws.snapshot.root }}</span>
-        </template>
-        <NSelect :value="quickTheme" class="appearance" size="small" aria-label="主题" :options="appearanceOptions"
-          :placeholder="activeTheme.theme?.name ?? '主题'" @update:value="setQuickTheme" />
-        <NButton quaternary size="small" title="工作台设置" aria-label="工作台设置" @click="openSettings">
-          <template #icon><NIcon :component="Settings" /></template>
-        </NButton>
+        </div>
+        <!-- Glyphs are part of the toolbar surface. Windows still handles the caption hit tests and actions. -->
+        <div v-if="integratedFrame" class="caption-controls" role="group" aria-label="窗口控制">
+          <NButton quaternary aria-label="最小化窗口" @click="captionAction('minimize')"><NIcon :component="Minus" /></NButton>
+          <NButton quaternary aria-label="最大化或还原窗口" @click="captionAction('maximize')"><NIcon :component="Square" /></NButton>
+          <NButton quaternary aria-label="关闭窗口" @click="captionAction('close')"><NIcon :component="X" /></NButton>
+        </div>
       </header>
 
       <NAlert v-if="ws.error || error || status" type="warning" closable class="notice"
         @close="status = ''; error = ''; ws.error = ''">{{ error || status || ws.error }}</NAlert>
 
-      <main v-if="ws.snapshot" class="main" :class="{ 'main-with-history': historyVisible && gitRepo !== null }">
-        <NSplit :size="sidebarHidden ? '0px' : sideSize" :disabled="sidebarHidden" min="160px" max="460px"
-          :style="regions.divider" :resize-trigger-size="4" @update:size="(value: string | number) => sideSize = value">
+      <main v-if="ws.snapshot" ref="workArea" class="main" :style="historyDockStyle"
+        :class="{ 'main-with-history': gitRepo !== null, 'history-expanded': historyVisible && gitRepo !== null,
+          'history-maximized': historyMaximized && gitRepo !== null,
+          'sidebar-beside-history': gitRepo !== null && sidebarShown && !historyFullWidth && !overlaySidebar && !historyMaximized }">
+        <!-- The rail switches a single side pane without taking focus from the editor or the history dock. -->
+        <nav class="workbench-rail" :style="regions.tools" aria-label="工作区工具">
+          <NButton quaternary class="rail-button" aria-label="项目文件" :aria-pressed="sidebarShown && !search && !gitVisible && !reviewVisible" @click="switchTool('files')">
+            <NIcon :component="Folder" /><span>项目</span>
+          </NButton>
+          <NButton v-if="gitRepo !== null" quaternary class="rail-button" aria-label="Git 变更" :aria-pressed="sidebarShown && (gitVisible || reviewVisible)" @click="switchTool('changes')">
+            <NIcon :component="GitBranch" /><span>变更</span>
+          </NButton>
+          <NButton quaternary class="rail-button" aria-label="搜索项目面板" :aria-pressed="sidebarShown && search" @click="switchTool('search')">
+            <NIcon :component="Search" /><span>搜索</span>
+          </NButton>
+          <NButton v-if="gitRepo !== null" quaternary class="rail-button" aria-label="Git 历史" :aria-pressed="historyVisible" @click="toggleHistory">
+            <NIcon :component="History" /><span>历史</span>
+          </NButton>
+          <NButton quaternary class="rail-button rail-settings" title="工作台设置" aria-label="工作台设置" @click="openSettings()">
+            <NIcon :component="Settings" /><span>设置</span>
+          </NButton>
+        </nav>
+        <NSplit class="workbench-split" :class="{ 'sidebar-overlay': overlaySidebar, 'sidebar-collapsed': !sidebarShown }"
+          :size="sidebarShown ? shownSidebarSize : '0px'" :disabled="!sidebarShown || compactSidebar" min="160px" max="460px"
+          :style="regions.divider" :resize-trigger-size="4" @update:size="(value: string | number) => { if (!compactSidebar) sideSize = value }">
           <template #1>
-            <GitReview v-if="reviewVisible && !sidebarHidden" ref="reviewPanel" :style="regions.git" :git="git"
-              :generation="reviewGeneration" :dirty="dirtyPaths" :confirm="confirmAction" :path-for="projectGitPath"
+            <GitReview v-if="reviewOpened" v-show="sidebarShown && reviewVisible" :opened="sidebarShown && reviewVisible" ref="reviewPanel" :style="regions.git" :git="git"
+              :generation="reviewGeneration" :dirty="dirtyPaths" :confirm="confirmAction" :path-for="projectGitPath" :mark-in-diff="!!reviewComparison"
               @diff="showReviewDiff" @reset-diff="reviewComparison = undefined" @close="closeReview" />
-            <SearchPanel v-else-if="search && !sidebarHidden" :style="regions.files" :directory="searchScope"
+            <SearchPanel v-if="searchOpened" v-show="sidebarShown && search && !reviewVisible" :opened="sidebarShown && search && !reviewVisible"
+              :style="regions.files" :directory="searchScope"
               :default-glob="behavior.searchGlob" @result="showHit" />
-            <GitPanel v-else-if="gitVisible && !sidebarHidden" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
+            <GitPanel v-if="gitPanelOpened" v-show="sidebarShown && gitVisible && !reviewVisible && !search" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
               :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" />
-            <aside v-else-if="!sidebarHidden" class="files" :style="regions.files" aria-label="项目文件">
-              <div class="file-controls">
-                <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件" />
-                <NDropdown :options="controls" trigger="click" @select="chooseOperation">
-                  <NButton quaternary size="small">文件操作</NButton>
+            <aside v-show="sidebarShown && !reviewVisible && !search && !gitVisible" class="files" :style="regions.files" aria-label="项目文件">
+              <div class="file-controls panel-heading">
+                <h2>项目文件</h2>
+                <NButton quaternary size="tiny" :disabled="!current" title="定位当前文件" aria-label="定位当前文件" @click="current && locate(current.path)"><NIcon :component="LocateFixed" /></NButton>
+                <NButton quaternary size="tiny" title="刷新文件树" aria-label="刷新文件树" @click="refreshAll"><NIcon :component="RefreshCw" /></NButton>
+                <NDropdown v-if="navigation.length" :options="navigation" trigger="click" @select="key => choose(String(key).split(':').slice(1).join(':'))">
+                  <NButton quaternary size="tiny" title="书签与最近文件" aria-label="书签与最近文件"><NIcon :component="BookOpen" /></NButton>
+                </NDropdown>
+                <NDropdown :options="[{ label: '折叠目录', key: 'fold' }, { label: generated ? '隐藏生成目录' : '显示生成目录', key: 'generated' }, ...controls]"
+                  trigger="click" @select="selectTreeAction">
+                  <NButton quaternary size="tiny" aria-label="文件操作">⋯</NButton>
                 </NDropdown>
               </div>
-              <NDropdown v-if="navigation.length" :options="navigation" trigger="click" @select="key => choose(String(key).split(':').slice(1).join(':'))">
-                <NButton quaternary size="small">书签与最近文件</NButton>
-              </NDropdown>
-              <NCheckbox v-model:checked="generated" size="small" @update:checked="tree.reset().catch(report)">显示生成目录</NCheckbox>
-              <NTree ref="treeView" block-line virtual-scroll :data="nodes" :pattern="filter" :render-prefix="treePrefix" :render-suffix="treeSuffix"
+              <NInput v-model:value="filter" placeholder="筛选已加载文件" size="small" aria-label="筛选文件">
+                <template #prefix><NIcon :component="Search" /></template>
+              </NInput>
+              <div class="project-tree-heading" :title="ws.snapshot.root">
+                <NIcon :component="FolderOpen" /><strong class="file-name">{{ workspaceName }}</strong>
+              </div>
+              <NDropdown :show="!!treeMenu" :x="treeMenu?.x" :y="treeMenu?.y" trigger="manual"
+                :options="[{ label: '打开文件', key: 'open', disabled: selectedNode?.entryKind !== 'file' }, ...controls]"
+                @clickoutside="treeMenu = undefined" @select="selectTreeAction" />
+              <!-- Both the row and its arrow expand directories. Skip expand animations so a newly visible child is immediately clickable. -->
+              <NTree ref="treeView" :node-props="treeNodeProps" block-line expand-on-click virtual-scroll :animated="false" :data="nodes" :pattern="filter" :render-prefix="treePrefix" :render-suffix="treeSuffix"
                 :expanded-keys="expanded" :selected-keys="selected" :on-load="expandTree"
                 @update:expanded-keys="(keys: Array<string | number>) => expanded = keys.map(String)"
-                @update:selected-keys="selectTree" class="project-tree" />
+                @update:selected-keys="selectTree" class="project-tree" :indent="17" />
               <p v-if="treeLimited" class="side-note">目录达到枚举上限</p>
             </aside>
           </template>
 
           <template #2>
+            <div class="central-stack">
+            <!-- Editing and comparisons share a track while retaining independent active tabs. -->
+            <div class="central-tab-strip" :style="regions.tabs">
+              <div class="tab-scroll-shell" @wheel="scrollTabs">
+              <!-- The overlay scrollbar mirrors the real strip and does not consume tab height. -->
+              <div v-if="tabHasOverflow" ref="tabScrollbar" class="tab-scrollbar" aria-hidden="true">
+                <div :style="{ width: tabScrollWidth + 'px' }" />
+              </div>
+              <div ref="tabTrack" class="document-bar tab-bar" :aria-label="comparisonActive ? '比较标签' : '打开的标签'" @scroll="syncTabScrollbar">
+                <template v-if="comparisonActive">
+                  <NButton quaternary size="small" class="tab-return" @click="closeDiff">
+                    <template #icon><NIcon :component="FileCode" /></template>编辑器
+                  </NButton>
+                  <div v-if="reviewComparison" class="editor-tab active">
+                    <span class="review-tab-caption" :title="reviewComparison.path">
+                      <NIcon :component="FileDiff" />{{ leaf(reviewComparison.path) }}
+                    </span>
+                    <NButton quaternary size="tiny" aria-label="关闭审阅比较" title="关闭审阅比较 (Ctrl+W)" @click="reviewComparison = undefined">
+                      <NIcon :component="X" />
+                    </NButton>
+                  </div>
+                  <div v-for="tab in diffTabs" :key="tab.key" class="editor-tab diff-tab" :class="{ active: !reviewComparison && selectedDiff?.key === tab.key }">
+                    <NButton size="small" quaternary :title="tab.target.path" :aria-current="!reviewComparison && selectedDiff?.key === tab.key ? 'page' : undefined" @click="activateDiff(tab)">
+                      <template #icon><NIcon :component="FileDiff" /></template>
+                      <span class="file-name">{{ leaf(tab.target.path) }} · {{ diffTabContext(tab) }}</span>
+                    </NButton>
+                    <NButton size="tiny" quaternary :aria-label="'关闭比较 ' + leaf(tab.target.path)" :title="'关闭比较 ' + leaf(tab.target.path)" @click="removeDiffTab(tab)">
+                      <NIcon :component="X" />
+                    </NButton>
+                  </div>
+                </template>
+                <div v-for="tab in comparisonActive ? [] : tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
+                  <NButton quaternary size="small" :title="tab.path" :aria-current="active === tab.path ? 'page' : undefined" @click="choose(tab.path)">
+                    <template #icon><FileTypeIcon :path="tab.path" /></template>
+                    <span class="file-name">{{ leaf(tab.path) }}</span>
+                    <span v-if="tab.dirty" class="unsaved-dot" aria-label="未保存">●</span>
+                    <span v-if="tab.external" aria-label="磁盘内容已变更">⚠</span>
+                  </NButton>
+                  <NButton quaternary size="tiny" :aria-label="'关闭 ' + leaf(tab.path)" :title="'关闭 ' + leaf(tab.path)" @click="closeTab(tab)">
+                    <NIcon :component="X" />
+                  </NButton>
+                </div>
+              </div>
+              </div>
+              <NDropdown v-if="tabMenu.length" :options="tabMenu" trigger="click" @select="selectTab">
+                <NButton quaternary class="tab-overflow" aria-label="所有打开的标签" title="所有打开的标签 (Ctrl+PageUp / Ctrl+PageDown)"><NIcon :component="ChevronDown" /></NButton>
+              </NDropdown>
+            </div>
             <GitDiff v-if="reviewComparison" :git="git" :target="{ path: reviewComparison.path, mode: 'working' }"
               :fixed="reviewComparison.data" :dirty="dirtyPaths" :path-for="projectGitPath" :confirm="confirmAction"
-              @close="reviewComparison = undefined" />
-            <GitDiff v-else-if="diffTarget" :git="git" :target="diffTarget" :revision="revisionTarget" :dirty="dirtyPaths" :path-for="projectGitPath"
-              :confirm="confirmAction" @close="closeDiff" @open="choose" @step="stepDiff" />
+              @close="reviewComparison = undefined">
+              <template v-if="reviewPanel" #review-actions>
+                <span class="review-progress">{{ reviewPanel.reviewProgress }} 已审阅</span>
+                <progress v-if="reviewPanel.reviewTotal" class="review-progress-meter" :value="reviewPanel.reviewedCount"
+                  :max="reviewPanel.reviewTotal" aria-label="审阅进度" />
+                <NButton size="tiny" quaternary @click="reviewPanel?.step(-1)">上一文件</NButton>
+                <NButton size="tiny" quaternary @click="reviewPanel?.step(1)">下一文件</NButton>
+                <NButton size="tiny" type="primary" class="review-mark-button" :disabled="!reviewPanel.canMark" @click="reviewPanel?.mark()">标记已审阅</NButton>
+              </template>
+            </GitDiff>
+            <GitDiff v-else-if="diffTarget && selectedDiff" :key="selectedDiff.key" :git="git" :target="diffTarget" :revision="revisionTarget"
+              :saved-view="selectedDiff.view" :view-key="selectedDiff.key" :dirty="dirtyPaths" :path-for="projectGitPath" :confirm="confirmAction"
+              @retain="retainDiff" @close="removeDiffTab(selectedDiff)" @open="choose" @step="stepDiff" />
             <section v-else class="document" :class="{ 'document-wallpaper': activeTheme.theme?.editorWallpaper?.enabled }"
               :style="regions.editor" aria-label="文档编辑器">
               <WallpaperLayer v-if="activeTheme.theme?.editorWallpaper?.enabled" :wallpaper="activeTheme.theme.editorWallpaper" @asset-error="status = $event" />
-              <div class="document-bar tab-bar" :style="regions.tabs" aria-label="打开的标签">
-                <div v-for="tab in tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
-                  <NButton quaternary size="small" :title="tab.path" @click="choose(tab.path)">
-                    {{ leaf(tab.path) }}{{ tab.dirty ? ' · 未保存' : '' }}{{ tab.external ? ' ⚠' : '' }}
+              <!-- Keep frequently used editor actions beside the scrollable breadcrumb. -->
+              <div v-if="current && !filePreview" class="editor-command-bar" :style="regions.tools">
+                <nav class="editor-crumbs" aria-label="当前文件路径">
+                  <NIcon :component="Folder" />
+                  <template v-for="(part, index) in current.path.split('/')" :key="index">
+                    <span v-if="index" class="crumb-separator" aria-hidden="true">/</span>
+                    <NButton v-if="index < current.path.split('/').length - 1" text size="tiny" :title="part"
+                      @click="locate(current.path.split('/').slice(0, index + 1).join('/'))">{{ part }}</NButton>
+                    <span v-else class="file-name" :title="current.path">{{ part }}</span>
+                  </template>
+                </nav>
+                <div class="editor-command-actions">
+                  <NButton size="tiny" secondary :loading="current.saving" :disabled="current.info.preview || !!current.external"
+                    @click="documents.save(current)">
+                    <template #icon><NIcon :component="Save" /></template>保存
                   </NButton>
-                  <NButton quaternary size="tiny" :aria-label="'关闭 '+leaf(tab.path)" @click="closeTab(tab)">×</NButton>
+                  <NButton quaternary size="tiny" title="在当前文件中查找 (Ctrl+F)" aria-label="查找" @click="fileSearchNonce++">
+                    <NIcon :component="Search" />
+                  </NButton>
+                  <NButton quaternary size="tiny" :disabled="tabs.length < 2" :aria-label="second ? '关闭分屏' : '分屏'" :title="second ? '关闭分屏' : '分屏'" @click="toggleSplit">
+                    <NIcon :component="Columns2" />
+                  </NButton>
+                  <NDropdown trigger="click" :options="editorActions" @select="selectEditorAction">
+                    <NButton quaternary size="tiny" aria-label="更多编辑器操作">⋯</NButton>
+                  </NDropdown>
+                  <!-- Keep the current attribution directly reachable when available. -->
+                  <NPopover v-if="tooltipBlame" trigger="hover" @update:show="show => show && blameHover()">
+                    <template #trigger>
+                      <NButton size="tiny" quaternary :aria-label="tooltipBlame.entry?.oid ? '定位归因提交 ' + tooltipBlame.entry.oid : '当前行归因'"
+                        @click="tooltipBlame.entry?.oid && showFileHistory(undefined, tooltipBlame.entry.oid, tooltipBlame.entry.path)">
+                        第 {{ tooltipBlame.line }} 行归因
+                      </NButton>
+                    </template>
+                    <pre class="blame-tooltip">{{ tooltipBlame.title }}</pre>
+                  </NPopover>
+
+                  <BlLoading v-if="loading" size="small" aria-label="正在读取文件" />
                 </div>
               </div>
               <ProjectPreview v-if="filePreview" :path="filePreview.path" :kind="filePreview.kind"
                 :source="markdownSource" :generation="previewGeneration" @close="filePreview = undefined" />
-              <div v-if="current && !filePreview" class="document-bar actions" :style="regions.tools">
-                <NButton size="tiny" secondary :loading="current.saving" :disabled="current.info.preview || !!current.external"
-                  @click="documents.save(current)">
-                  <template #icon><NIcon :component="Save" /></template>保存
-                </NButton>
-                <NButton quaternary size="tiny" @click="chooseOperation('saveAs')">另存</NButton>
-                <NButton quaternary size="tiny" @click="locate(current.path)">定位</NButton>
-                <NButton quaternary size="tiny" @click="toggleBookmark(current.path)">
-                  {{ bookmarks.includes(current.path) ? '移除书签' : '添加书签' }}
-                </NButton>
-                <NButton v-if="/\.(md|markdown)$/i.test(current.path)" quaternary size="tiny" @click="openPreview(current.path, 'markdown')">
-                  预览 Markdown
-                </NButton>
-                <NButton quaternary size="tiny" :disabled="tabs.length < 2" @click="toggleSplit">
-                  {{ second ? '关闭分屏' : '分屏' }}
-                </NButton>
-                <NButton quaternary size="tiny" @click="current.wrapped = !current.wrapped">换行显示</NButton>
-                <NButton v-if="gitRepo !== null" quaternary size="tiny" @click="showFileHistory()">文件历史</NButton>
-                <NSelect v-if="blameDocument" v-model:value="blameMode" size="tiny" class="blame-setting"
-                  aria-label="Blame 显示方式" :options="blameModes" />
-                <NButton v-if="blameDocument" quaternary size="tiny" @click="blameDialog = true">逐行归因</NButton>
-                <NPopover v-if="tooltipBlame" trigger="hover" @update:show="show => show && blameHover()">
-                  <template #trigger>
-                    <NButton size="tiny" quaternary :aria-label="tooltipBlame.entry?.oid ? '定位归因提交 ' + tooltipBlame.entry.oid : '当前行归因'"
-                      @click="tooltipBlame.entry?.oid && showFileHistory(undefined, tooltipBlame.entry.oid, tooltipBlame.entry.path)">
-                      第 {{ tooltipBlame.line }} 行归因
-                    </NButton>
-                  </template>
-                  <pre class="blame-tooltip">{{ tooltipBlame.title }}</pre>
-                </NPopover>
-                <NSelect v-model:value="current.languageName" size="tiny" class="language-select" aria-label="语法高亮"
-                  :options="['', '纯文本', 'Java', 'JavaScript', 'TypeScript', 'Vue', 'Rust', 'Python', 'JSON', 'XML', 'HTML', 'SQL'].map(value => ({ value, label: value || '自动高亮' }))" />
-                <NSpin v-if="loading" size="small" aria-label="正在读取文件" />
-              </div>
               <NAlert v-if="!filePreview && current?.external" type="warning" class="notice">
                 {{ current.external === 'deleted' ? '磁盘文件已删除，当前缓冲仍保留。' : '磁盘内容已修改。' }}
                 <div class="actions">
@@ -939,10 +1539,10 @@ onBeforeUnmount(() => {
               <div v-if="!primary && !filePreview" class="editor-empty">选择文件以读取内容</div>
               <div v-if="primary" v-show="!filePreview" class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
-                  <template #1><EditorPane :tab="primary" :jump="jump" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
+                  <template #1><EditorPane :tab="primary" :jump="jump" :search-request="current === primary ? fileSearchNonce : undefined" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
                     :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
-                  <template #2><EditorPane :tab="secondary" :jump="jump" :blame="current === secondary && blameMode === 'line' ? attribution : undefined"
+                  <template #2><EditorPane :tab="secondary" :jump="jump" :search-request="current === secondary ? fileSearchNonce : undefined" :blame="current === secondary && blameMode === 'line' ? attribution : undefined"
                     :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
                 </NSplit>
@@ -951,34 +1551,102 @@ onBeforeUnmount(() => {
                   @focus="tab => focused = tab.path" @save="documents.save" />
               </div>
             </section>
+            </div>
           </template>
         </NSplit>
         <BlameDialog v-if="blameDialog && blameDocument && current" :document="blameDocument" :text="current.state.doc.toString()"
           :generation="historyGeneration" @close="blameDialog = false" @select="(oid, original) => showFileHistory(undefined, oid, original)" />
-        <GitHistory v-if="historyVisible && gitRepo !== null" :repo="gitRepo" :target="historyTarget"
-          :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :style="regions.history" :details-style="regions.details" @close="historyVisible = false"
-          @diff="showRevision" @back="closeDiff" @manage="openAdvanced" />
+        <section v-if="gitRepo !== null" class="history-dock" :style="regions.history" aria-label="版本历史工具区">
+          <div v-if="historyVisible && !historyMaximized" class="history-resizer" tabindex="0" role="separator" aria-label="调整历史高度"
+            aria-orientation="horizontal" :aria-valuenow="Math.round(historyRatio * 100)" :aria-valuemin="22" :aria-valuemax="65"
+            @pointerdown="resizeHistory" @keydown="resizeHistoryByKey" />
+          <div v-if="!historyVisible" class="history-dock-heading">
+            <NButton quaternary size="small" :aria-expanded="false" @click="toggleHistory">
+              <template #icon><NIcon :component="History" /></template>版本历史
+            </NButton>
+          </div>
+          <GitHistory v-if="historyOpened" v-show="historyVisible" :opened="historyVisible" :repo="gitRepo" :target="historyTarget"
+            :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :details-style="regions.details"
+            @close="historyVisible = false" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">
+            <template #heading>
+              <NButton quaternary size="small" class="history-title" :aria-expanded="historyVisible" @click="toggleHistory">
+                <template #icon><NIcon :component="History" /></template>版本历史
+              </NButton>
+            </template>
+            <template #window-actions>
+              <NButton quaternary size="tiny" :aria-pressed="historyFullWidth" @click="historyFullWidth = !historyFullWidth">横跨工作区</NButton>
+              <NButton quaternary size="tiny" :aria-pressed="historyMaximized" @click="historyMaximized = !historyMaximized">{{ historyMaximized ? '还原' : '最大化' }}</NButton>
+            </template>
+          </GitHistory>
+        </section>
       </main>
 
-      <main v-else class="launcher">
-        <NSpin v-if="ws.loading" size="small" />
-        <template v-else>
-          <NIcon :component="FolderOpen" size="30" />
-          <h1>代码工作台</h1>
-          <div v-if="recent.length" class="recent" aria-label="最近项目">
-            <h2>最近项目</h2>
-            <div v-for="root in recent" :key="root" class="recent-row">
-              <NButton quaternary size="small" :title="root" @click="recentAction(root)">{{ root }}</NButton>
-              <NButton quaternary size="tiny" aria-label="移除最近项目" @click="recentAction(root, true)">×</NButton>
+      <main v-else class="launcher welcome" @keydown="recentKey">
+        <!-- The brand artwork is decorative, with a contrast overlay for dark themes. -->
+        <section class="welcome-brand" :class="{ 'welcome-brand-dark': activeTheme.dark }">
+          <div class="welcome-product">
+            <img :src="productMark" width="128" height="128" alt="" />
+            <h1>BambooLeaf</h1>
+            <p>轻量级个人代码工作台</p>
+            <span v-if="appVersion" class="welcome-version">v{{ appVersion }}</span>
+          </div>
+          <NButton type="primary" class="welcome-open" :loading="ws.picking" :disabled="ws.loading" @click="ws.pick()">
+            <NIcon :component="FolderOpen" /><strong>打开本地项目</strong><kbd>Ctrl+O</kbd>
+          </NButton>
+          <div class="welcome-settings">
+            <NButton quaternary @click="openSettings('behavior')"><template #icon><NIcon :component="Settings" /></template>应用设置</NButton>
+            <NButton quaternary @click="openSettings()"><template #icon><NIcon :component="Paintbrush" /></template>外观与主题</NButton>
+          </div>
+        </section>
+        <section class="welcome-projects" aria-label="最近项目">
+          <div class="welcome-list-heading">
+            <h2>最近项目 <span>{{ filteredRecent.length }}</span></h2>
+            <!-- Set the component's own height so the native input, placeholder, and icons share the same center. -->
+            <NInput ref="recentSearch" v-model:value="recentFilter" size="medium" :theme-overrides="{ heightMedium: '42px' }"
+              placeholder="搜索项目（名称或路径）" aria-label="搜索最近项目" clearable>
+              <template #prefix><NIcon :component="Search" /></template>
+            </NInput>
+          </div>
+          <BlLoading v-if="ws.loading" size="small" />
+          <div v-else-if="filteredRecent.length" class="welcome-rows">
+            <div v-for="item in filteredRecent" :key="item.root" class="welcome-row"
+              :data-recent="selectedRecent?.root === item.root ? 'active' : undefined"
+              @contextmenu.prevent="showRecentMenu($event, item.root)">
+              <NButton text class="welcome-project" :title="item.root" :aria-pressed="selectedRecent?.root === item.root"
+                :tabindex="selectedRecent?.root === item.root ? 0 : -1"
+                @focus="selectedRecentRoot = item.root" @click="selectedRecentRoot = item.root" @dblclick="recentAction(item.root)"
+                @keydown.enter.stop.prevent="recentAction(item.root)">
+                <span class="welcome-project-mark" :data-tone="projectMonogram(item.root).tone" aria-hidden="true">{{ projectMonogram(item.root).text }}</span>
+                <span class="welcome-project-label">
+                  <strong>{{ leaf(item.root.replaceAll('\\', '/')) }}</strong>
+                  <span class="file-name">{{ item.root }}</span>
+                </span>
+              </NButton>
+              <span v-if="invalidRecent.has(item.root)" class="dirty">路径不可用</span>
+              <span v-else class="welcome-branch file-name" :title="item.branch ?? undefined">
+                <template v-if="item.branch"><NIcon :component="GitBranch" /> {{ item.branch }}</template>
+              </span>
+              <time v-if="item.openedAt" :datetime="new Date(item.openedAt * 1000).toISOString()"
+                :title="new Date(item.openedAt * 1000).toLocaleString('zh-CN')">{{ recentTime(item.openedAt) }}</time>
+              <NDropdown trigger="click" :options="[{ label: item.pinned ? '取消置顶' : '置顶', key: 'pin' },
+                { label: '重新定位', key: 'locate' }, { label: '移除记录', key: 'remove' }]" @select="action => recentMenu(item, action)">
+                <NButton quaternary size="small" aria-haspopup="menu" :aria-label="item.pinned ? '已置顶项目操作' : '最近项目操作'"><NIcon v-if="item.pinned" :component="Pin" /> <span>⋯</span></NButton>
+              </NDropdown>
             </div>
           </div>
-        </template>
+          <p v-else class="side-note">{{ recentFilter ? '没有匹配的项目。' : '尚未打开项目。' }}</p>
+          <div class="welcome-shortcuts"><span><kbd>Ctrl+F</kbd> 搜索项目</span><span><kbd>↑ ↓</kbd> 选择项目</span><span><kbd>Enter</kbd> 打开</span></div>
+        </section>
       </main>
 
       <footer v-if="ws.snapshot" class="status" :style="regions.status" aria-label="工作区状态">
-        <NIcon :component="GitBranch" />
-        <span v-if="gitCounts" :title="gitChosen?.root">
-          已暂存 {{ gitCounts.staged }} · 未暂存 {{ gitCounts.unstaged }} · 未跟踪 {{ gitCounts.untracked }}
+        <span class="status-project" :title="ws.snapshot.root"><NIcon :component="Folder" /> {{ workspaceName }}</span>
+        <span v-if="gitCounts" class="status-changes" :title="gitChosen?.root">
+          <span>变更</span>
+          <span data-state="index">已暂存 {{ gitCounts.staged }}</span>
+          <span data-state="working">未暂存 {{ gitCounts.unstaged }}</span>
+          <span data-state="untracked">未跟踪 {{ gitCounts.untracked }}</span>
+          <span v-if="gitCounts.conflicts" data-state="conflict">冲突 {{ gitCounts.conflicts }}</span>
         </span>
         <span v-else-if="ws.snapshot.git.kind === 'repository'" :title="ws.snapshot.git.root">
           已暂存 {{ ws.snapshot.git.staged }} · 未暂存 {{ ws.snapshot.git.unstaged }} · 未跟踪 {{ ws.snapshot.git.untracked }}
@@ -989,16 +1657,22 @@ onBeforeUnmount(() => {
         <span v-else :title="ws.snapshot.git.reason">Git 状态读取失败</span>
         <span v-if="current?.info.preview" class="dirty">大文件 · 只读预览</span>
         <span v-else-if="current?.info.readOnly" class="dirty">只读</span>
+        <span v-if="current" class="editor-position">
+          行 {{ currentLine }}，列 {{ current.state.selection.main.head - current.state.doc.line(currentLine).from + 1 }}
+          <template v-if="!current.state.selection.main.empty"> · 已选 {{ current.state.selection.main.to - current.state.selection.main.from }}</template>
+        </span>
         <NButton v-if="current" quaternary size="tiny" class="encoding" @click="openProperties">
           {{ current.info.encoding }}{{ current.info.guessed ? '（推测）' : '' }}
           {{ current.info.bom ? ' · BOM' : '' }} · {{ current.info.eol }}
         </NButton>
+        <span v-if="gitSnapshot?.branch" class="status-branch" :title="gitSnapshot.branch"><NIcon :component="GitBranch" /> {{ gitSnapshot.branch }}</span>
       </footer>
 
-      <AppearanceSettings v-if="settingsOpen" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
+      <QuickSearch v-if="quickSearchOpen" :recent="recentFiles" :style="[styles, regions.overlay]" @close="quickSearchOpen = false" @open="openQuickResult" />
+      <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
         :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"
-        :style="[styles, regions.overlay]" @preview="previewTheme" @apply="applySettings" @close="closeSettings" />
-      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :dirty="dirtyPaths" :source="advancedSource"
+        :style="[styles, regions.overlay]" :apply="applySettings" @preview="previewTheme" @close="closeSettings" />
+      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :dirty="dirtyPaths" :source="advancedSource" :pane="advancedPane"
         :generation="historyGeneration" :confirm="confirmAction" @close="advancedOpen = false"
         @diff="openStashDiff" @conflict="openConflict" />
       <GitConflict v-if="conflictPath && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :path="conflictPath" :dirty="dirtyPaths"

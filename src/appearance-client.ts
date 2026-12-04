@@ -100,8 +100,8 @@ export function emptyBook(): AppearanceBook {
 export function newTheme(base: Builtin, name: string): Theme {
   return {
     schemaVersion: 1, id: 'theme-' + crypto.randomUUID(), name, base, tokens: {}, regions: {},
-    editor: { fontSize: 13, fontFamily: '', lineHeight: 1.45, scheme: 'inherit', colors: {} },
-    wallpaper: null, editorWallpaper: null, density: 'compact', uiScale: 1, fontFamily: '',
+    editor: { fontSize: 14, fontFamily: '', lineHeight: 1.45, scheme: 'inherit', colors: {} },
+    wallpaper: null, editorWallpaper: null, density: 'normal', uiScale: 1, fontFamily: '',
   }
 }
 

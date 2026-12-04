@@ -1,6 +1,6 @@
 // Share short native calls and verified renderer interactions across the M6 release tests.
 import { execFile } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { until } from './desktop-harness.mjs'
@@ -8,6 +8,13 @@ import { until } from './desktop-harness.mjs'
 const exec = promisify(execFile)
 const here = dirname(fileURLToPath(import.meta.url))
 let nextRequest = 0
+
+/** Returns the explicitly supplied archive for legacy installer tests. It never populates runtime. */
+export function legacyFixtures() {
+  const archive = process.env.BAMBOOLEAF_M6_FIXTURES
+  if (!archive) throw Error('Set BAMBOOLEAF_M6_FIXTURES to the historical M6 installer fixture directory.')
+  return resolve(archive)
+}
 
 /** Runs the bounded Windows test helper for the specified mode and arguments. */
 export async function windows(mode, args = [], timeout = 30000) {

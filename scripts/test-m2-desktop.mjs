@@ -74,14 +74,13 @@ async function exercise() {
     + ' && document.querySelector(".git-diff-host")?.innerText.includes("INDEX 已暂存")'
     + ' && !document.querySelector(".git-diff-host")?.innerText.includes("WORKING 未暂存")',
   ))
-  await page.evaluate('document.querySelector(".git-diff-control .appearance .n-base-selection").click()')
-  await click(page, '统一', '.n-base-select-option')
+  await click(page, '统一', '.diff-view-toggle button')
   await until('unified merge comparison', () => page.evaluate('document.querySelectorAll(".git-diff-host .cm-editor").length === 1'))
   const processTree = JSON.parse(await native('sample', ['-AppId', String(round.app.pid)]))
   assert.ok(processTree.some(item => /webview/i.test(item.Name)), 'resource sample includes WebView2')
   const privateBytes = processTree.reduce((sum, item) => sum + item.WorkingSetPrivate, 0)
   console.log('PASS Windows release displayed separate Git versions and switched Merge layouts')
-  await click(page, '关闭 Diff')
+  await page.evaluate('document.querySelector(\'[aria-label="关闭 Diff"]\').click()')
 
   await rowButton(page, '未跟踪', newPath, 'button[aria-label=暂存文件]')
   await waitText(page, '已暂存 2')

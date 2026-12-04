@@ -172,7 +172,7 @@ fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<boo
     let sessions = app.state::<Sessions>();
     let mut roots = sessions.roots.lock().expect("sessions mutex");
     let title = format!(
-        "代码工作台 · {}",
+        "BambooLeaf · {}",
         root.file_name().map_or_else(
             || display_path(&root),
             |name| name.to_string_lossy().into_owned(),
@@ -188,6 +188,7 @@ fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<boo
         let existing = app.get_webview_window(&existing).ok_or("window_opening")?;
         let _ = existing.unminimize();
         existing.set_focus().map_err(|error| error.to_string())?;
+        let _ = settings::remember(app, display_path(&root), false);
         return Ok(false);
     }
     if label == "main" && !roots.contains_key(label) {
@@ -207,12 +208,23 @@ fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<boo
     let _ = settings::remember(app, display_path(&root), false);
     match WebviewWindowBuilder::new(app, &project_label, WebviewUrl::App("index.html".into()))
         .title(title)
+        .visible(false)
         .inner_size(1120.0, 740.0)
         .min_inner_size(650.0, 480.0)
         .build()
     {
         Ok(window) => {
+            // New project windows share the same Windows product icon as the welcome window.
+            crate::branding::set_product_icon(&window);
             restore_geometry(app, &window, &root);
+            // Subclassing must run on the HWND's owning thread, not this blocking IPC worker.
+            let framed = window.clone();
+            window
+                .run_on_main_thread(move || {
+                    crate::window_frame::install(&framed);
+                    let _ = framed.show();
+                })
+                .map_err(|error| error.to_string())?;
             Ok(false)
         }
         Err(error) => {
@@ -546,6 +558,54 @@ pub async fn recent_workspaces(app: AppHandle) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// Returns the welcome list's persisted metadata without probing arbitrary project paths.
+#[tauri::command]
+pub async fn recent_project_info(app: AppHandle) -> Result<Vec<settings::RecentProject>, String> {
+    tauri::async_runtime::spawn_blocking(move || settings::recent_projects(&app))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Changes a welcome list pin for an exact recorded root. Does not modify that directory.
+#[tauri::command]
+pub async fn set_recent_pin(app: AppHandle, root: String, pinned: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || settings::pin_recent(&app, &root, pinned))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Uses a native folder selection to replace a recorded path. Returns whether this window gained the root.
+#[tauri::command]
+pub async fn relocate_recent(
+    window: WebviewWindow,
+    app: AppHandle,
+    root: String,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !settings::recent(&app)?.contains(&root) {
+            return Err("recent_workspace_missing".into());
+        }
+        let Some(selected) = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title("重新定位项目文件夹")
+            .blocking_pick_folder()
+        else {
+            return Ok(false);
+        };
+        let selection = selected.into_path().map_err(|error| error.to_string())?;
+        let replacement = canonical_folder(&selection)?;
+        let opened = bind_root(&app, &window, &replacement)?;
+        if root != display_path(&replacement) {
+            settings::remember(&app, root, true)?;
+        }
+        Ok(opened)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Opens or removes one previously selected, recorded workspace. Arbitrary paths are rejected.
 #[tauri::command]
 pub async fn use_recent(
@@ -718,8 +778,18 @@ pub async fn git_snapshot(
     repo: String,
     ignored: bool,
 ) -> Result<git::Status, String> {
+    let project = app.state::<Sessions>().root(window.label());
+    let recent_app = app.clone();
     git_task(window, app, repo, move |repository| {
-        git::status(repository, ignored)
+        let status = git::status(repository, ignored)?;
+        if let Some(project) = project {
+            let _ = settings::update_recent_branch(
+                &recent_app,
+                &display_path(&project),
+                status.branch.clone(),
+            );
+        }
+        Ok(status)
     })
     .await
 }
@@ -1062,7 +1132,7 @@ pub async fn appearance_import(
                 .file()
                 .set_parent(&window)
                 .set_title("导入主题")
-                .add_filter("代码工作台主题", &["codetheme", "json"])
+                .add_filter("BambooLeaf 主题", &["codetheme", "json"])
                 .blocking_pick_file()
             else {
                 return Ok(None);
@@ -1095,7 +1165,7 @@ pub async fn appearance_export(
             .set_parent(&window)
             .set_title("导出主题")
             .set_file_name(format!("{}.{ext}", theme.id))
-            .add_filter("代码工作台主题", &[ext])
+            .add_filter("BambooLeaf 主题", &[ext])
             .blocking_save_file()
         else {
             return Ok(false);

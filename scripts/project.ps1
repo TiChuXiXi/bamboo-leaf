@@ -58,9 +58,12 @@ try {
             Invoke-Cargo @('test', '--locked', '--manifest-path', 'src-tauri/Cargo.toml')
         }
         'build' { Invoke-Pnpm @('exec', 'tauri', 'build', '--no-bundle', '--', '--locked') }
-        'bundle' { Invoke-Pnpm @('exec', 'tauri', 'build', '--bundles', 'nsis', '--', '--locked') }
+        'bundle' {
+            # The published installer derives its existing Windows upgrade keys from its product name.
+            Invoke-Pnpm @('exec', 'tauri', 'build', '--config', 'src-tauri/legacy-nsis.toml', '--bundles', 'nsis', '--', '--locked')
+        }
         'start' {
-            $exe = Join-Path $env:CARGO_TARGET_DIR 'release\code-workspace.exe'
+            $exe = Join-Path $env:CARGO_TARGET_DIR 'release\BambooLeaf.exe'
             Start-Process -FilePath $exe -WindowStyle Normal
         }
     }

@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createServer } from 'node:net'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -10,9 +12,8 @@ const exec = promisify(execFile)
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const runtime = join(root, 'runtime')
 const helper = join(root, 'scripts', 'test-m1-native.ps1')
-// M6 reuses the earlier scenarios against an exact copy of the installed program.
-const executable = process.env.CODE_WORKSPACE_TEST_EXE || join(runtime, 'cargo-target', 'release', 'code-workspace.exe')
-let launchNumber = 0
+// Use the canonical development release unless a fixture explicitly supplies an installed binary.
+const executable = process.env.BAMBOOLEAF_TEST_EXE || process.env.CODE_WORKSPACE_TEST_EXE || join(runtime, 'cargo-target', 'release', 'BambooLeaf.exe')
 /** Waits the specified milliseconds without blocking CDP callbacks. */
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -90,15 +91,15 @@ async function connect(port, matches = () => true) {
 /** Starts the selected release with an isolated WebView profile. Returns its process, page and start time. */
 async function launch(project, phase = 'm1', options = {}) {
   const port = await loopbackPort()
-  // A recently closed WebView can still hold its previous profile and debugging port.
-  const profile = phase + '-' + process.pid + '-' + ++launchNumber + '-desktop-webview'
+  // WebView2 can hold a closed session's profile briefly. Give trial windows fresh profiles outside the build outputs.
+  const webviewProfile = options.webviewProfile ?? await mkdtemp(join(tmpdir(), 'bambooleaf-' + phase + '-'))
   const started = performance.now()
   const app = spawn(options.binary ?? executable, project ? [project] : [], {
     cwd: root,
     env: {
       ...process.env,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: ['--remote-debugging-port=' + port, ...(options.browserArgs ?? [])].join(' '),
-      WEBVIEW2_USER_DATA_FOLDER: options.webviewProfile ?? join(runtime, profile),
+      WEBVIEW2_USER_DATA_FOLDER: webviewProfile,
       PATH: options.path ?? (join(runtime, 'ripgrep-15.2.0-x86_64-pc-windows-msvc') + ';' + process.env.PATH),
       ...(options.profile ? { CODE_WORKSPACE_PROFILE: options.profile } : {}),
     },
@@ -114,7 +115,7 @@ async function launch(project, phase = 'm1', options = {}) {
 /** Waits for renderer text. If required is false, waits for either a recent list or the welcome title. */
 async function waitText(page, text, required = true) {
   return until(text, () => page.evaluate('document.body.innerText.includes(' + JSON.stringify(text) + ')'
-    + (required ? '' : ' || document.body.innerText.includes("打开文件夹")')))
+    + (required ? '' : ' || !!document.querySelector(".workbench-split") || document.body.innerText.includes("打开文件夹")')))
 }
 
 /** Clicks the visible matching control in this release renderer. */
@@ -124,6 +125,13 @@ async function click(page, text, selector = 'button') {
     '(() => {const e=[...document.querySelectorAll(' + JSON.stringify(selector) + ')].find(x=>x.textContent.trim()==='
     + encoded + ' && !x.disabled && x.getClientRects().length); if (!e) return false; e.click(); return true})()',
   ))
+}
+
+/** Opens a visible Naive UI action menu by its selector and activates the named entry. */
+async function clickMenu(page, trigger, label) {
+  await until(trigger, () => page.evaluate('(() => { const node = document.querySelector(' + JSON.stringify(trigger)
+    + '); if (!node || node.disabled || !node.getClientRects().length) return false; node.click(); return true })()'))
+  await click(page, label, '.n-dropdown-option-body__label')
 }
 
 /** Writes text through the actual focused CodeMirror editor and dispatches its native input event. */
@@ -157,4 +165,4 @@ async function cleanup() {
   }
 }
 
-export { runtime, native, pause, until, connect, launch, waitText, click, edit, close, tracked, cleanup }
+export { runtime, native, pause, until, connect, launch, waitText, click, clickMenu, edit, close, tracked, cleanup }

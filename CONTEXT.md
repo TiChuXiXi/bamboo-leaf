@@ -1,8 +1,8 @@
-# Code Workspace 项目上下文
+# BambooLeaf 项目上下文
 
 ## 项目与当前阶段
 
-Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代码工作台。Codex 等外部 AI Agent 主要负责编码，用户主要查看、少量编辑、审阅变更、追溯历史及管理 Git。重型 IDEA 在该使用方式下资源开销不划算，编译、运行、调试等能力已很少用；单独文本编辑器或 Git 客户端又无法顺畅完成整条工作流。设计记载的 IDEA 约 4–5 GB 是用户观察的背景，不是通用比较基准。
+**BambooLeaf**（简称 **BL**）是 Windows 10/11 上个人自用的本地桌面代码工作台。Codex 等外部 AI Agent 主要负责编码，用户主要查看、少量编辑、审阅变更、追溯历史及管理 Git。重型 IDEA 在该使用方式下资源开销不划算，编译、运行、调试等能力已很少用；单独文本编辑器或 Git 客户端又无法顺畅完成整条工作流。设计记载的 IDEA 约 4–5 GB 是用户观察的背景，不是通用比较基准。
 
 最终目的是**打造一个面向个人 AI 辅助开发工作流、低资源占用、可高度定制的 Windows 本地代码工作台，使用户无需再为了阅读编辑代码、审阅变更和管理 Git 版本而打开重型 IDEA**。重点是本地 NTFS 和常见 Windows 路径；网络盘可明确降级，不作为 V1.0 强制性能场景。既能服务 Java/Spring Boot、Vue 等代码项目和多仓库父目录，也能打开无 Git 的目录。依据：[设计 §1](docs/design/CODE_WORKSPACE_DESIGN.md#1-项目背景价值与最终目标)、[§2](docs/design/CODE_WORKSPACE_DESIGN.md#2-产品边界原则与优先级)、[§13](docs/design/CODE_WORKSPACE_DESIGN.md#13-最终目的)。
 
@@ -78,6 +78,10 @@ Code Workspace（暂定名）是 Windows 10/11 上个人自用的本地桌面代
 | [§6.14 Codex 审阅 / REV](docs/design/CODE_WORKSPACE_DESIGN.md#614-codex-变更审阅模式rev) | 以 Git 快照/选定范围逐文件审阅、统计、指纹失效和回到真实暂存流程；依赖 CHG/DIFF/WATCH/配置。不开 Codex API、不猜归属，审阅完成不自动提交；无 Git 明确不可用。 | M5；REV-01～04 |
 | [§6.15 外观与布局 / THEME](docs/design/CODE_WORKSPACE_DESIGN.md#615-thememanager-主题外观与布局theme) | 自有主题 schema、语义 Tokens、区域覆写与隔离预览；适配 Naive UI/CSS/CodeMirror/Git，按项目存储布局。背景独立渲染、资源受限、不重置会话状态；安全导入导出。 | M0 接口、M1 核心、M5 完整；THEME-01～07 |
 | [§6.16 设置诊断与产品化 / APP](docs/design/CODE_WORKSPACE_DESIGN.md#616-设置诊断与产品化app) | 全局/项目设置、支持与诊断、有界脱敏日志、任务归属与取消、Windows 发行和迁移；聚合其他服务状态而不复制事实。离线可用，无需账号，卸载不碰业务仓库。 | M0 基准工具、M5 设置、M6 产品化；APP-01～04 |
+
+## 桌面界面实现
+
+- [工作台与工具面板](src/App.vue)拥有窗口级布局、编辑和 Git 入口。[Windows 窗口框架](src-tauri/src/window_frame.rs)整合原生标题区，[快速查找](src/QuickSearch.vue)复用工作区文件名搜索，[UI 重构验收](docs/acceptance/UI_REDESIGN.md)记录 U0–U6 指标及待验证项。
 
 ## 接续入口
 

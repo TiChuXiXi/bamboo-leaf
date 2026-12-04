@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Mount one active CodeMirror view for this pane; inactive tabs retain their EditorState.
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Decoration, EditorView } from '@codemirror/view'
+import { openSearchPanel } from '@codemirror/search'
 import { Facet, StateEffect, StateField } from '@codemirror/state'
 import type { BlameCaption } from './blame'
 import type { DocumentTab } from './documents'
@@ -11,6 +12,8 @@ import { loadLanguage, viewKeys } from './editor'
 const props = defineProps<{
   tab: DocumentTab | undefined
   jump?: { path: string; line: number; column: number; end: number; id: number }
+  /** A new toolbar request opens the search bar on the focused editor pane. */
+  searchRequest?: number
   blame?: BlameCaption
   blameHover?: () => Promise<string | undefined>
 }>()
@@ -162,7 +165,19 @@ watch(() => props.tab?.languageName, () => { void applyLanguage() })
 watch(() => props.tab?.wrapped, applyWrap)
 watch(() => props.jump?.id, applyJump)
 watch(() => props.blame, updateBlame)
-onBeforeUnmount(unmount)
+watch(() => props.searchRequest, (value, previous) => {
+  if (view && value !== undefined && previous !== undefined && value !== previous) openSearchPanel(view)
+})
+// Re-measure the active view when a pane moves or resizes without changing its document state.
+let paneObserver: ResizeObserver | undefined
+onMounted(() => {
+  paneObserver = new ResizeObserver(() => view?.requestMeasure())
+  if (host.value) paneObserver.observe(host.value)
+})
+onBeforeUnmount(() => {
+  paneObserver?.disconnect()
+  unmount()
+})
 </script>
 
 <template>

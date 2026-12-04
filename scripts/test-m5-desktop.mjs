@@ -5,7 +5,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { click, close, cleanup, connect, edit, launch, native, until, waitText } from './desktop-harness.mjs'
+import { click, clickMenu, close, cleanup, connect, edit, launch, native, until, waitText } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const FIRST = '外部修改 A.txt'
@@ -94,7 +94,7 @@ async function clickLabel(page, label) {
 async function reviewWorkflow(page, sample) {
   const { root, left, right } = sample
   await waitText(page, '已有编辑.txt')
-  await click(page, '变更审阅')
+  await clickMenu(page, 'button[aria-label="分支与同步"]', '变更审阅')
   await status(page, EXISTING, 'unreviewed')
   const started = performance.now()
   await Promise.all([
@@ -189,8 +189,8 @@ async function saveTheme(page, theme) {
 async function appearanceWorkflow(round) {
   const { page } = round
   await openFile(page, MARKDOWN)
-  await click(page, '添加书签')
-  await click(page, '预览 Markdown')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '添加书签')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '预览 Markdown')
   await until('inert Markdown structure', () => page.evaluate('(() => {const area = document.querySelector(".preview-markdown");'
     + ' return area?.querySelector("h1")?.textContent === "本地预览" && !area.querySelector("script, a, img")'
     + ' && !window.m5PreviewExecuted && area.textContent.includes("<script>")})()'))
@@ -201,6 +201,7 @@ async function appearanceWorkflow(round) {
   await edit(page, 'buffer retained across theme change')
   const entry = await invoke(page, 'appearance_state')
   await clickLabel(page, '工作台设置')
+  await click(page, '主题管理', '.settings-advanced summary')
   await click(page, '复制为自定义主题')
   await until('copied theme name', () => page.evaluate('!!document.querySelector(".appearance-dialog input[placeholder=主题名称]")'))
   await page.evaluate('(() => {const field = document.querySelector(".appearance-dialog input[placeholder=主题名称]"); field.value = '
@@ -237,7 +238,7 @@ async function appearanceWorkflow(round) {
     + ' && getComputedStyle(document.querySelector(".cm-scroller")).fontSize === "17px" && layer?.style.backgroundSize === "contain"'
     + ' && layer.style.backgroundPosition.startsWith("right") && layer.style.opacity === "0.55"})()'))
   await clickLabel(page, '工作台设置')
-  await click(page, '诊断', '.n-tabs-tab')
+  await click(page, '诊断', '.settings-navigation button')
   await waitText(page, '本窗口 Git 操作')
   await waitText(page, '应用核心私有内存')
   await click(page, '取消')
@@ -268,7 +269,7 @@ async function restore(round, sample, theme) {
     // A personal global theme may have its own background. Only the fixture's project override must be isolated.
     assert.notEqual((await invoke(another, 'workspace_layout')).themeId, themeId)
     assert.equal(await another.evaluate('getComputedStyle(document.querySelector(".files")).getPropertyValue("--region-surface").includes("42%")'), false)
-    assert.equal(await another.evaluate('[...document.querySelectorAll("button")].find(button => button.innerText==="变更审阅")?.disabled'), true)
+    assert.equal(await another.evaluate('document.querySelector(\'button[aria-label="分支与同步"]\') === null'), true)
     const multipleWindows = await memory(round)
     theme.wallpaper.enabled = false
     await saveTheme(page, theme)

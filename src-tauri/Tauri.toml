@@ -1,6 +1,7 @@
 # Bind the local Vue renderer, restricted commands and Windows installer settings.
-productName = "代码工作台"
-mainBinaryName = "code-workspace"
+# Brand the application binary and windows for current development builds.
+productName = "BambooLeaf"
+mainBinaryName = "BambooLeaf"
 version = "0.2.0"
 identifier = "local.codeworkspace.desktop"
 
@@ -15,7 +16,9 @@ withGlobalTauri = false
 
 [[app.windows]]
 label = "main"
-title = "代码工作台"
+# Install the shared title frame before the welcome window becomes visible.
+visible = false
+title = "BambooLeaf"
 width = 1120
 height = 740
 minWidth = 650
@@ -32,6 +35,7 @@ freezePrototype = false
 useLocalToolsDir = true
 active = true
 targets = ["nsis"]
+# Embed the product artwork in the Windows executable.
 icon = ["icons/icon.ico"]
 
 # Ship the pinned ripgrep build alongside its upstream copyright and license texts.
@@ -51,3 +55,6 @@ silent = true
 # Preserve the existing application identifier and per-user installation registry.
 installMode = "currentUser"
 languages = ["SimpChinese", "English"]
+# Setup uses the separate installer artwork. Application and uninstall resources use the product icon.
+installerIcon = "icons/installer.ico"
+uninstallerIcon = "icons/icon.ico"

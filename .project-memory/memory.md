@@ -1,4 +1,4 @@
-# Code Workspace 跨任务决定
+# BambooLeaf 跨任务决定
 
 以下为持续生效的**用户确认要求和设计决定**，依据是 [V1.0 设计基线](../docs/design/CODE_WORKSPACE_DESIGN.md)及[初始化时的用户确认](tasks/project-memory-init/context.md)。决定不构成实施授权，也不是完成或实测证据。未确定的实现细节只在任务中标记待验证。
 
@@ -7,6 +7,7 @@
 - 选个人 Windows 10/11 本地工作台，而不是轻量仿制 IDE。保留熟悉的项目、编辑与 Git 流程，以独立视觉实现；优先降低打开重型 IDEA 仅用于审阅和版本管理的开销，不追求市场功能或大众审美。
 - P0：工作区、文件树、编辑、编码、搜索、监听、主题基础及提交、Diff、分支、历史图、文件历史和 Blame；M3 首次可用于实际日常。P1：高级 Git、冲突、Stash/Tag、Codex 审阅、Markdown/图片预览、主题完整管理、Windows 产品化，M6 最终验收必须具备。P2 仅候选：语义跳转或可选语言服务、AI API、终端、插件、数据库工具、跨平台等。
 - V1.0 不做编译、运行、调试、部署、复杂补全或重构，不提供语言服务器、全量语义索引、编辑器扩展兼容层、独立后端/数据库/常驻服务、在线账号/同步/遥测。V1.0 不驱动 Codex；离线可用，远程 Git 由用户触发，定时 Fetch 仅显式启用且默认关闭。网络盘可明确降级。
+- 产品全称为 **BambooLeaf**，简称 **BL**。发布说明、界面和日常沟通统一使用该名称，界面不使用中文译名。当前开发版可执行文件为 `BambooLeaf.exe`。主程序、卸载程序和任务切换使用用户提供的薄荷绿 BL 与蜂鸟组合图，原生标题栏使用独立蜂鸟图。Windows NSIS 安装器使用用户提供的下载箭头与 BL 包装箱图案，资源为 `src-tauri/icons/installer.ico`。
 - 来源：[§1](../docs/design/CODE_WORKSPACE_DESIGN.md#1-项目背景价值与最终目标)、[§2](../docs/design/CODE_WORKSPACE_DESIGN.md#2-产品边界原则与优先级)。
 
 ## D-02 技术选型已确认
@@ -39,6 +40,8 @@
 ## D-06 主题是基础架构
 
 - 紧凑、现代、高信息密度的桌面 UI，不做网页后台风格。使用 Naive UI 成熟控件与 Split 优先，Lucide 保持一致；视觉原创，保证 Windows DPI、键盘、浮层与非颜色状态提示。M0 定义 ThemeManager/变量接口，M1 建核心，M5 完善。
+- 2026-12-04 用户确认 Windows 单层应用顶栏，系统窗口操作与项目菜单同一行，设置中心保留在当前窗口。界面改造沿用真实 Git 和文件数据，并按 [UI-01～UI-18](../docs/design/BambooLeaf-UI-Redesign/BAMBOOLEAF_UI_REDESIGN.md#8-ui-验收清单)留存验收结果。
+- 欢迎页与工作台的文字和内容图标尺寸由外观设置控制。调整窗口尺寸时只改变面板排布、宽高和间距。内容区域使用应用提供的右键菜单。
 - 自有版本化主题 schema 和语义 Design Tokens；合并次序为全局默认 → 内置 → 自定义 → 可选项目覆盖 → 临时预览。区域覆盖与布局状态分离；Naive UI、CSS、CodeMirror、Canvas 各用适配器，不暴露 Naive UI 私有字段为持久契约。
 - 支持浅/深/暖等内置主题（另含 Nord、Catppuccin、Midnight，资源须核对许可）、跟随系统、区域独立覆盖；背景图片和颜色、透明度、字体/字号、密度、独立语法主题及 Git/Diff 配色可调。实时预览、保存/取消、导入导出、复制及恢复默认，重启可恢复。背景透明度只作用于背景层，文字和图标保持清晰；切换不得丢失编辑器、撤销历史、Git 选择、项目布局或其他状态。
 - 不默认模糊滤镜、视频背景、重型动画，不支持任意 CSS/脚本注入。主题 JSON 与带资源的 .codetheme 包验证 schema、路径及资源体积/尺寸；损坏、越界或资源缺失须安全处理，不阻止启动。来源：[§5](../docs/design/CODE_WORKSPACE_DESIGN.md#5-工作台-ui-与交互规范)、[§6.15](../docs/design/CODE_WORKSPACE_DESIGN.md#615-thememanager-主题外观与布局theme)。
