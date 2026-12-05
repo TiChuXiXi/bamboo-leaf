@@ -971,3 +971,10 @@ button { font: inherit; }
 .git-task-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 28px); overflow: auto; }
 .git-task-dialog label, .git-task-context { display: grid; gap: 5px; }
 .git-task-context { overflow-wrap: anywhere; }
+
+/* Present only local remote configuration in a compact, independently scrollable dialog. */
+.git-remotes-dialog { width: min(690px, calc(100vw - 28px)); max-height: calc(100vh - 28px); overflow: auto; }
+.git-remotes-dialog [data-remote] { cursor: pointer; }
+.git-remotes-dialog [data-remote][aria-selected="true"] > td { background: var(--selected); }
+.remote-address-row { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; align-items: start; gap: 6px; padding-block: 4px; }
+.remote-address-row code { overflow-wrap: anywhere; }

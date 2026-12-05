@@ -44,6 +44,7 @@ const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
 const GitAdvanced = defineAsyncComponent(() => import('./GitAdvanced.vue'))
 const GitBranches = defineAsyncComponent(() => import('./GitBranches.vue'))
 const GitSync = defineAsyncComponent(() => import('./GitSync.vue'))
+const GitRemotes = defineAsyncComponent(() => import('./GitRemotes.vue'))
 const GitConflict = defineAsyncComponent(() => import('./GitConflict.vue'))
 const BlameDialog = defineAsyncComponent(() => import('./BlameDialog.vue'))
 const GitReview = defineAsyncComponent(() => import('./GitReview.vue'))
@@ -264,6 +265,7 @@ const advancedSource = ref<string>()
 const advancedPane = ref<AdvancedPane>('recovery')
 const advancedScopeTitle = ref('')
 const branchesOpen = ref(false)
+const remotesOpen = ref(false)
 const syncOperation = ref<'fetch' | 'pull' | 'push' | 'inspect'>()
 const contextBranch = shallowRef<{ branch: Branch; x: number; y: number }>()
 const branchDialog = shallowRef<{ operation: 'create' | 'rename' | 'track'; branch?: Branch }>()
@@ -380,13 +382,21 @@ function selectGitMenu(key: string) {
   if (key === 'fetch' || key === 'pull' || key === 'push' || key === 'inspect') {
     git.notice.value = ''
     syncOperation.value = key
-  } else if (key === 'merge' || key === 'rebase' || key === 'stash' || key === 'tags' || key === 'remotes' || key === 'recovery') {
+  } else if (key === 'remotes') openRemotes()
+  else if (key === 'merge' || key === 'rebase' || key === 'stash' || key === 'tags' || key === 'recovery') {
     openAdvanced(undefined, key)
   } else if (key === 'branches') branchesOpen.value = true
   else if (key === 'history') showHistoryRange('all')
   else if (key === 'branch-create') openBranchDialog('create')
   else if (key === 'commit-mode') { professionalCommit.value = !professionalCommit.value; showCommitPanel(false) }
   else if (key === 'commit' || key === 'commit-push' || key === 'changes-view') showCommitPanel(key !== 'changes-view', key === 'commit-push')
+}
+
+/** Opens local remote addresses without starting any network operation. */
+function openRemotes() {
+  syncOperation.value = undefined
+  git.notice.value = ''
+  remotesOpen.value = true
 }
 
 /** Selects an explicit branch or two-tip synchronization range for history without checking it out. */
@@ -1338,7 +1348,7 @@ async function closeWindow() {
 /** Handles project shortcuts independently of the active input component. */
 function keyboard(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || settingsOpen.value || confirmDialog.value || quickSearchOpen.value ||
-      advancedOpen.value || branchesOpen.value || syncOperation.value || branchDialog.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
+      advancedOpen.value || branchesOpen.value || remotesOpen.value || syncOperation.value || branchDialog.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
   const key = event.key.toLowerCase()
   if (reviewVisible.value && sidebarShown.value && !settingsOpen.value && !confirmDialog.value &&
       event.altKey && !event.ctrlKey && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)) {
@@ -1391,6 +1401,7 @@ watch(gitRepo, () => {
   historyNavigation.value = undefined
   branchDialog.value = undefined
   branchesOpen.value = false
+  remotesOpen.value = false
   contextBranch.value = undefined
   syncOperation.value = undefined
   advancedOpen.value = false
@@ -1843,8 +1854,10 @@ onBeforeUnmount(() => {
         :style="[styles, regions.overlay]" :apply="applySettings" @preview="previewTheme" @close="closeSettings" />
       <GitSync v-if="syncOperation && gitRepo !== null" :style="[styles, regions.overlay]" :mode="syncOperation"
         :git="git" :dirty="!!dirtyPaths.length" :confirm="confirmAction" @close="syncOperation = undefined"
-        @settings="syncOperation = undefined; openAdvanced(undefined, 'remotes')"
+        @settings="openRemotes"
         @history="showHistoryRange" @merge="syncOperation = undefined; openAdvanced(undefined, 'merge')" />
+      <GitRemotes v-if="remotesOpen && gitRepo !== null" :style="[styles, regions.overlay]"
+        :git="git" :confirm="confirmAction" @close="remotesOpen = false" />
       <NDropdown trigger="manual" :options="branchMenu" :show="!!contextBranch" :x="contextBranch?.x" :y="contextBranch?.y"
         @clickoutside="contextBranch = undefined" @select="selectBranchContext" />
       <NModal :show="!!branchDialog" preset="card" class="git-task-dialog" :mask-closable="false"

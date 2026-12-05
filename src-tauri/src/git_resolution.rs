@@ -18,6 +18,7 @@ const OUTPUT: u64 = 1024 * 1024;
 )]
 pub enum Read {
     Overview,
+    Remotes,
     Conflict {
         path: String,
         encoding: Option<String>,
@@ -32,6 +33,7 @@ pub enum Read {
 #[serde(untagged)]
 pub enum ResultData {
     Overview(crate::advanced_git::Overview),
+    Remotes(Vec<crate::advanced_git::RemoteConfig>),
     Conflict(Conflict),
     Hunks(Hunks),
 }
@@ -78,6 +80,7 @@ struct StageRecord {
 pub fn read(repo: &Repository, request: &Read) -> Result<ResultData, String> {
     match request {
         Read::Overview => crate::advanced_git::overview(repo).map(ResultData::Overview),
+        Read::Remotes => crate::advanced_git::remote_configs(repo).map(ResultData::Remotes),
         Read::Conflict { path, encoding } => {
             conflict(repo, path, encoding.as_deref()).map(ResultData::Conflict)
         }

@@ -26,3 +26,9 @@
 - Windows release 与 `scripts/test-git-ux-desktop.mjs g3` 通过。分支选择器搜索真实分支并实际切换；新建的无关联分支先建立与 origin/main 的跟踪关系，Git CLI 读回关联成功。
 - Push 更新 bare remote；第二个 clone 推入新的版本后，Fetch 只更新跟踪引用，Pull 确认后才移动本地 HEAD。创建分叉后，本地 HEAD 与服务器分支在拒绝拉取、拒绝推送后均保持原值。待推送历史只返回本地独有的真实提交。
 - 单独的 Git 菜单、同步菜单与分支选择器截图，及 CLI ref 证据位于 `runtime/artifacts/git-ux/g3/`。
+
+## G4 · 远程仓库配置
+
+- Windows release 与 `scripts/test-git-ux-desktop.mjs g4` 通过。专用窗口只有本地配置，真实添加、编辑地址、重命名及删除后均用 Git CLI 核对。移除 origin 前确认框列出关联的本地分支，删除后 bare remote 上的所有 refs 和 OID 与操作前一致；同步会显示无远程状态。
+- 多地址及独立推送地址为只读，取消操作后逐项配置与操作前一致。界面隐藏了隔离样本中的 URL 凭据。分支删除和带租约强推由具体目标分支进入，拉取策略位于拉取窗口。
+- 远程配置、多地址及同步入口截图位于 `runtime/artifacts/git-ux/g4/`。

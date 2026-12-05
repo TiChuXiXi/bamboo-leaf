@@ -338,6 +338,69 @@ async function verifySync(page, data) {
   ].join('\n\n') + '\n')
 }
 
+/** Validates configuration-only CRUD and verifies the original bare server remains unchanged. */
+async function verifyRemotes(page, data) {
+  const { local, remote } = data
+  const remoteBefore = await git(remote, 'for-each-ref', '--format=%(refname) %(objectname)')
+  const alternate = join(data.profile, 'alternate.git')
+  await git(local, 'init', '-q', '--bare', '-b', 'main', alternate)
+  await clickMenu(page, 'button[aria-label="Git 菜单"]', '远程仓库设置')
+  await select(page, '.git-remotes-dialog [data-remote="origin"]')
+  assert.equal(await page.evaluate(`(() => {
+    const dialog = document.querySelector('.git-remotes-dialog')
+    return !dialog.querySelector('.n-select') && !/拉取更新|强制推送|删除远程分支/.test(dialog.innerText)
+  })()`), true)
+  await capture(page, 'remote-settings')
+  await click(page, '添加', '.git-remotes-dialog button')
+  await input(page, 'input[placeholder="远程名称"]', 'review-url')
+  await input(page, 'input[placeholder="SSH、HTTPS 或本地绝对路径"]', remote)
+  await click(page, '保存配置', '.remote-editor button')
+  await select(page, '.git-remotes-dialog [data-remote="review-url"]')
+  assert.equal((await git(local, 'config', '--local', '--get', 'remote.review-url.url')).replaceAll('\\', '/'), remote.replaceAll('\\', '/'))
+  await click(page, '编辑地址', '.git-remotes-dialog button')
+  await input(page, 'input[placeholder="SSH、HTTPS 或本地绝对路径"]', alternate)
+  await click(page, '保存配置', '.remote-editor button')
+  await until('edited configuration', async () => (await git(local, 'config', '--local', '--get', 'remote.review-url.url')).replaceAll('\\', '/') === alternate.replaceAll('\\', '/'))
+  await click(page, '重命名', '.git-remotes-dialog button')
+  await waitText(page, '重命名远程配置')
+  await input(page, 'input[placeholder="远程名称"]', 'integration')
+  await click(page, '保存配置', '.remote-editor button')
+  await select(page, '.git-remotes-dialog [data-remote="integration"]')
+  assert.ok((await git(local, 'remote')).includes('integration'))
+  await click(page, '删除配置', '.git-remotes-dialog button')
+  await waitText(page, '服务器上的仓库与分支将保留')
+  await click(page, '确认')
+  await until('config removed', async () => !(await git(local, 'remote')).includes('integration'))
+  assert.equal(await git(remote, 'for-each-ref', '--format=%(refname) %(objectname)'), remoteBefore)
+
+  // Preserve every complex address verbatim on disk. Only the sanitized values reach the renderer.
+  await git(local, 'config', '--local', '--add', 'remote.origin.url', 'https://fixture:masked-credential@example.invalid/project.git')
+  await git(local, 'config', '--local', '--add', 'remote.origin.pushurl', alternate)
+  const configPattern = '^remote\\.origin\\.(url|pushurl)' + '$'
+  const configuredBefore = await git(local, 'config', '--local', '--get-regexp', configPattern)
+  await click(page, '刷新', '.git-remotes-dialog button')
+  await select(page, '.git-remotes-dialog [data-remote="origin"]')
+  await select(page, '.git-remotes-dialog summary')
+  await waitText(page, '地址中的凭据已遮盖')
+  assert.equal(await page.evaluate('document.querySelector(".git-remotes-dialog").innerText.includes("masked-credential")'), false)
+  assert.equal(await page.evaluate(`[...document.querySelectorAll('.git-remotes-dialog button')].find(button => button.innerText === '编辑地址').disabled`), true)
+  assert.equal(await git(local, 'config', '--local', '--get-regexp', configPattern), configuredBefore)
+  await capture(page, 'remote-multiple-urls')
+  await click(page, '删除配置', '.git-remotes-dialog button')
+  await waitText(page, '关联此远程的本地分支')
+  await click(page, '取消')
+  assert.equal(await git(local, 'config', '--local', '--get-regexp', configPattern), configuredBefore)
+  await click(page, '删除配置', '.git-remotes-dialog button')
+  await waitText(page, '关联此远程的本地分支')
+  await click(page, '确认')
+  await until('origin has been removed locally', async () => !(await git(local, 'remote')).includes('origin'))
+  assert.equal(await git(remote, 'for-each-ref', '--format=%(refname) %(objectname)'), remoteBefore)
+  await click(page, '关闭', '.git-remotes-dialog .git-task-actions button')
+  await clickMenu(page, 'button[aria-label="同步"]', '获取远程信息')
+  await waitText(page, '当前仓库还没有远程地址')
+  await click(page, '关闭', '.git-task-actions button')
+}
+
 /** Records the unmodified release controls for comparison with the redesigned workbench. */
 async function baseline(page) {
   await select(page, 'button[aria-label="筛选"]')
@@ -374,6 +437,14 @@ async function main() {
     catch (error) {
       await capture(page, 'sync-failure')
       console.error(await page.evaluate('document.body.innerText.slice(0, 2200)'))
+      throw error
+    }
+  }
+  if (phase === 'g4') {
+    try { await verifyRemotes(page, data) }
+    catch (error) {
+      await capture(page, 'remote-failure')
+      console.error(await page.evaluate('document.body.innerText.slice(-2300)'))
       throw error
     }
   }

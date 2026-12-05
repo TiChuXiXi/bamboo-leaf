@@ -27,7 +27,6 @@ const error = ref('')
 const pane = computed(() => props.pane)
 const title = computed(() => {
   if (pane.value === 'tags') return '版本标签'
-  if (pane.value === 'remotes') return '远程仓库设置'
   if (pane.value === 'recovery') return '处理进行中的操作'
   if (pane.value === 'stash') return '临时保存修改'
   return advancedLabels[pane.value]
@@ -35,7 +34,6 @@ const title = computed(() => {
 const source = ref(props.source ?? '')
 const selectedRef = ref<string | null>(null)
 const mainline = ref<number | null>(null)
-const mode = ref<'configured' | 'ff' | 'merge' | 'rebase'>('configured')
 const stashSelector = ref<string | null>(null)
 const stashMessage = ref('')
 const includeUntracked = ref(false)
@@ -45,8 +43,6 @@ const tagName = ref('')
 const tagMessage = ref('')
 const selectedTag = ref<string | null>(null)
 const remote = ref<string | null>(null)
-const remoteName = ref('')
-const remoteUrl = ref('')
 let generation = 0
 let comparisonRequest = 0
 let reloadPending = false
@@ -58,13 +54,6 @@ const activeOperation = computed(() => snapshot.value?.operation ?? '')
 const continuing = computed(() => ['merge', 'rebase', 'cherry-pick', 'revert'].includes(activeOperation.value))
 const stash = computed(() => data.value?.stash.find(item => item.selector === stashSelector.value))
 const tag = computed(() => data.value?.tags.find(item => item.name === selectedTag.value))
-const pickedBranch = computed(() => refs.value?.branches.find(item => refName(item.name, item.remote) === selectedRef.value))
-const remoteBranch = computed(() => {
-  const picked = pickedBranch.value
-  const name = remote.value
-  if (!name || !picked?.remote || !picked.name.startsWith(name + '/') || picked.name.endsWith('/HEAD')) return null
-  return { name: picked.name.slice(name.length + 1), oid: picked.oid }
-})
 const referenceOptions = computed(() => {
   const branches = refs.value?.branches ?? []
   const local = branches.filter(item => !item.remote)
@@ -79,8 +68,7 @@ const referenceOptions = computed(() => {
     { type: 'group' as const, key: 'tag', label: '标签', children: tags.map(item => ({ label: item.name, value: 'refs/tags/' + item.name })) },
   ]
 })
-const remoteOptions = computed(() => (data.value?.remotes ?? []).map(item => ({ label: item.name, value: item.name })))
-const displayedRemote = computed(() => data.value?.remotes.find(item => item.name === remote.value))
+const remoteOptions = computed(() => (refs.value?.remotes ?? []).map(name => ({ label: name, value: name })))
 const stashOptions = computed(() => (data.value?.stash ?? []).map(item => ({ label: item.selector + ' · ' + item.message, value: item.selector })))
 const tagOptions = computed(() => (data.value?.tags ?? []).map(item => ({ label: item.name + (item.annotated ? ' · 附注' : ''), value: item.name })))
 const operationText: Record<string, string> = { merge: '合并', rebase: '变基', 'cherry-pick': '拣选', revert: '反向提交', am: '应用邮件补丁' }
@@ -92,6 +80,7 @@ function refName(value: string, fromRemote: boolean) { return (fromRemote ? 'ref
 async function reload() {
   const selected = repo.value
   if (selected === null) return
+  if (pane.value !== 'stash' && pane.value !== 'tags') return
   if (loading.value || action.value) { reloadPending = true; return }
   reloadPending = false
   const id = ++generation
@@ -199,22 +188,6 @@ function tagAction(kind: 'tag_create' | 'tag_checkout' | 'tag_delete' | 'tag_pus
       kind === 'tag_checkout' ? '切换到该提交的分离 HEAD。' : '')
 }
 
-/** Applies a remote configuration edit to the named destination without displaying credentials. */
-function configureRemote(kind: 'remote_add' | 'remote_edit' | 'remote_remove') {
-  const target = kind === 'remote_add' ? remoteName.value.trim() : remote.value
-  if (!target) return
-  return perform(kind, { remote: target, options: { source: remoteUrl.value.trim() } },
-    kind === 'remote_remove' ? '移除本地远程配置及相关跟踪引用。' : '地址由 Git 保存在此仓库的配置。')
-}
-
-/** Applies a remote mutation using the exact object from the displayed remote tracking branch. */
-function forceRemote(kind: 'push_lease' | 'branch_delete_remote') {
-  const branch = remoteBranch.value
-  if (!branch || !remote.value) return
-  return perform(kind, { target: branch.name, remote: remote.value, options: { expected: branch.oid } },
-    '远程 ' + remote.value + ' · 当前跟踪提交 ' + branch.oid + '\n如果服务器引用已变化，Git 会拒绝操作。')
-}
-
 watch(repo, () => {
   generation++
   loading.value = false
@@ -311,34 +284,7 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
               <NButton size="tiny" :disabled="!ordinary || !tag || !remote" @click="tagAction('tag_delete_remote')">删除远程标签</NButton>
             </div>
     </section>
-    <section v-else-if="pane === 'remotes'" class="advanced-group">
-            <div class="remote-table" aria-label="远程仓库名称与地址">
-              <NButton v-for="item in data?.remotes ?? []" :key="item.name" quaternary size="small"
-                :aria-pressed="remote === item.name" :title="item.fetch" @click="remote = item.name; remoteUrl = item.fetch">
-                <strong>{{ item.name }}</strong><span class="remote-address">{{ item.fetch }}</span>
-              </NButton>
-            </div>
-            <NSelect v-model:value="selectedRef" :options="referenceOptions" filterable clearable placeholder="选择远程分支" />
-            <NSelect v-model:value="remote" :options="remoteOptions" clearable placeholder="选择已配置远程" />
-            <span v-if="displayedRemote" class="side-note remote-address" :title="displayedRemote.fetch">获取 {{ displayedRemote.fetch }}</span>
-            <span v-if="displayedRemote" class="side-note remote-address" :title="displayedRemote.push">推送 {{ displayedRemote.push }}</span>
-            <span v-if="data?.lastFetch" class="side-note">最近 Fetch {{ new Date(data.lastFetch * 1000).toLocaleString() }}</span>
-            <NInput v-model:value="remoteName" placeholder="新远程名称" />
-            <NInput v-model:value="remoteUrl" placeholder="远程地址或绝对路径" />
-            <div class="actions">
-              <NButton size="tiny" :disabled="!ordinary || !remoteName || !remoteUrl" @click="configureRemote('remote_add')">添加远程</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !remote || !remoteUrl" @click="configureRemote('remote_edit')">编辑远程</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !remote" @click="configureRemote('remote_remove')">删除远程</NButton>
-            </div>
-            <NSelect v-model:value="mode" :options="[{ label: '使用 Git 配置', value: 'configured' }, { label: '仅快进', value: 'ff' }, { label: '合并', value: 'merge' }, { label: '变基', value: 'rebase' }]" />
-            <div class="actions">
-              <NButton size="tiny" :disabled="!ordinary || !snapshot?.upstream"
-                @click="perform('pull_strategy', { options: { strategy: mode } }, '使用当前上游与所选更新策略。')">拉取上游</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !remoteBranch || !snapshot?.branch" @click="forceRemote('push_lease')">带租约强制推送</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !remoteBranch" @click="forceRemote('branch_delete_remote')">删除远程分支</NButton>
-            </div>
-    </section>
-    <div class="actions">
+    <div v-if="pane === 'stash' || pane === 'tags'" class="actions">
       <NButton size="tiny" quaternary :loading="loading" @click="reload">刷新</NButton>
     </div>
   </NModal>

@@ -27,8 +27,6 @@ pub struct Options {
 pub struct Overview {
     stash: Vec<Stash>,
     tags: Vec<Tag>,
-    remotes: Vec<Remote>,
-    last_fetch: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -48,14 +46,7 @@ struct Tag {
     annotated: bool,
 }
 
-#[derive(Serialize)]
-struct Remote {
-    name: String,
-    fetch: String,
-    push: String,
-}
-
-/// Reads stash, tag and remote metadata without network access. URLs are stripped of credentials.
+/// Reads the real stash and tag data for their dedicated dialogs. Performs no network requests.
 pub fn overview(repo: &Repository) -> Result<Overview, String> {
     let stash = stashes(repo)?;
     let data = git::command(
@@ -84,36 +75,7 @@ pub fn overview(repo: &Repository) -> Result<Overview, String> {
             annotated: *kind == "tag",
         });
     }
-    let data = git::command(&repo.root, &["remote", "-v"], LIMIT, None, None)?;
-    let mut remotes: Vec<Remote> = Vec::new();
-    for line in git::line(&data)?.lines() {
-        let (name, detail) = line.split_once('\t').ok_or("git_advanced_output")?;
-        let (url, purpose) = detail.rsplit_once(' ').ok_or("git_advanced_output")?;
-        let index = match remotes.iter().position(|item| item.name == name) {
-            Some(index) => index,
-            None => {
-                remotes.push(Remote {
-                    name: name.into(),
-                    fetch: String::new(),
-                    push: String::new(),
-                });
-                remotes.len() - 1
-            }
-        };
-        let remote = &mut remotes[index];
-        let value = sanitize_remote(url);
-        if purpose == "(fetch)" && remote.fetch.is_empty() {
-            remote.fetch = value;
-        } else if purpose == "(push)" && remote.push.is_empty() {
-            remote.push = value;
-        }
-    }
-    Ok(Overview {
-        stash,
-        tags,
-        remotes,
-        last_fetch: last_fetch(repo),
-    })
+    Ok(Overview { stash, tags })
 }
 
 /// Returns the time of the most recent local FETCH_HEAD update. Does not contact a remote.
@@ -131,24 +93,140 @@ pub(crate) fn last_fetch(repo: &Repository) -> Option<u64> {
         })
 }
 
-/// Removes URL userinfo, query strings and fragments before displaying remote metadata.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteConfig {
+    name: String,
+    fetch_urls: Vec<String>,
+    push_urls: Vec<String>,
+    editable: bool,
+    writable: bool,
+    masked: bool,
+    branches: Vec<String>,
+    stamp: String,
+}
+
+/// Reads relevant Git config as NUL records. Excluded local includes cannot be edited by this window.
+fn config_records(
+    repo: &Repository,
+    local: bool,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let mut args = vec!["config", "--null"];
+    args.push(if local { "--local" } else { "--includes" });
+    args.extend([
+        "--get-regexp",
+        r"^(remote\..*\.(url|pushurl|fetch)|branch\..*\.remote)$",
+    ]);
+    let (ok, raw, error) = crate::local_tools::git(&repo.root, &args, LIMIT, None, None)?;
+    if !ok && (!raw.is_empty() || !error.is_empty()) {
+        return Err("git_advanced_output".into());
+    }
+    let mut values = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for record in std::str::from_utf8(&raw)
+        .map_err(|_| "git_advanced_output")?
+        .split_terminator('\0')
+    {
+        let (key, value) = record.split_once('\n').ok_or("git_advanced_output")?;
+        values.entry(key.into()).or_default().push(value.into());
+    }
+    Ok(values)
+}
+
+/// Reads effective and local address sets independently. Values with credentials stay inside Rust.
+pub(crate) fn remote_configs(repo: &Repository) -> Result<Vec<RemoteConfig>, String> {
+    let names = git::command(&repo.root, &["remote"], 64 * 1024, None, None)?;
+    let effective = config_records(repo, false)?;
+    let local = config_records(repo, true)?;
+    let names = git::line(&names)?;
+    names
+        .lines()
+        .map(|name| {
+            let urls = format!("remote.{name}.url");
+            let pushes = format!("remote.{name}.pushurl");
+            let fetch = format!("remote.{name}.fetch");
+            let empty = Vec::new();
+            let addresses = effective.get(&urls).unwrap_or(&empty);
+            let push_addresses = effective.get(&pushes).unwrap_or(&empty);
+            let fetch_specs = effective.get(&fetch).unwrap_or(&empty);
+            let local_addresses = local.get(&urls).unwrap_or(&empty);
+            let local_push = local.get(&pushes).unwrap_or(&empty);
+            let local_fetch = local.get(&fetch).unwrap_or(&empty);
+            let branches = effective
+                .iter()
+                .filter_map(|(key, values)| {
+                    (values.last().is_some_and(|remote| remote == name))
+                        .then(|| {
+                            key.strip_prefix("branch.")?
+                                .strip_suffix(".remote")
+                                .map(str::to_owned)
+                        })
+                        .flatten()
+                })
+                .collect::<Vec<_>>();
+            let identity = serde_json::to_vec(&(
+                name,
+                addresses,
+                push_addresses,
+                fetch_specs,
+                local_addresses,
+                local_push,
+                local_fetch,
+                &branches,
+            ))
+            .map_err(|_| "git_advanced_output")?;
+            let fetch_urls: Vec<_> = addresses.iter().map(|url| sanitize_remote(url)).collect();
+            let push_urls: Vec<_> = push_addresses
+                .iter()
+                .map(|url| sanitize_remote(url))
+                .collect();
+            let masked = addresses != &fetch_urls || push_addresses != &push_urls;
+            let writable =
+                (!local_addresses.is_empty() || !local_push.is_empty() || !local_fetch.is_empty())
+                    && addresses == local_addresses
+                    && push_addresses == local_push
+                    && fetch_specs == local_fetch;
+            let editable = writable
+                && local_addresses.len() == 1
+                && push_addresses.is_empty()
+                && !masked
+                && safe_remote(&local_addresses[0]);
+            Ok(RemoteConfig {
+                name: name.into(),
+                fetch_urls,
+                push_urls,
+                editable,
+                writable,
+                masked,
+                branches,
+                stamp: git::fingerprint(&identity),
+            })
+        })
+        .collect()
+}
+
+/// Removes secret userinfo, query strings and fragments before displaying remote metadata.
 fn sanitize_remote(url: &str) -> String {
-    let value = url.split(['?', '#']).next().unwrap_or("");
+    let plain: String = url
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let value = plain.split(['?', '#']).next().unwrap_or("");
     if let Some((scheme, rest)) = value.split_once("://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         let host = authority
             .rsplit_once('@')
-            .map_or(authority, |(_, server)| server);
+            .map_or(authority, |(user, server)| {
+                if scheme == "ssh" && !user.contains(':') {
+                    authority
+                } else {
+                    server
+                }
+            });
         if path.is_empty() {
             format!("{scheme}://{host}")
         } else {
             format!("{scheme}://{host}/{path}")
         }
-    } else if let Some((_, destination)) = value.split_once('@')
-        && destination.contains(':')
-        && !std::path::Path::new(value).is_absolute()
-    {
-        destination.into()
     } else {
         value.into()
     }
@@ -338,7 +416,7 @@ pub(crate) fn mutate(
                 }
             }
         }
-        "remote_add" | "remote_edit" | "remote_remove" => {
+        "remote_add" | "remote_edit" | "remote_remove" | "remote_rename" => {
             remote_config(repo, kind, request, cancel)?
         }
         "branch_delete_remote" | "push_lease" => {
@@ -587,9 +665,30 @@ fn remote_config(
 ) -> Result<(), String> {
     let name = request.remote.as_deref().ok_or("git_choose_remote")?;
     reference_name(repo, "refs/remotes/", name)?;
-    if kind == "remote_remove" {
-        git::remote_name(repo, name)?;
-        return run(repo, &["remote", "remove", "--", name], cancel);
+    if kind != "remote_add" {
+        let item = remote_configs(repo)?
+            .into_iter()
+            .find(|item| item.name == name)
+            .ok_or("git_choose_remote")?;
+        if !item.writable || kind == "remote_edit" && !item.editable {
+            return Err("git_remote_config_read_only".into());
+        }
+        if request
+            .options
+            .expected
+            .as_deref()
+            .is_some_and(|expected| expected != item.stamp)
+        {
+            return Err("git_remote_config_changed".into());
+        }
+        if kind == "remote_remove" {
+            return run(repo, &["remote", "remove", "--", name], cancel);
+        }
+        if kind == "remote_rename" {
+            let renamed = request.options.source.as_deref().ok_or("git_ref_invalid")?;
+            reference_name(repo, "refs/remotes/", renamed)?;
+            return run(repo, &["remote", "rename", "--", name, renamed], cancel);
+        }
     }
     let url = request
         .options
@@ -600,7 +699,6 @@ fn remote_config(
     if kind == "remote_add" {
         run(repo, &["remote", "add", "--", name, url], cancel)
     } else {
-        git::remote_name(repo, name)?;
         run(repo, &["remote", "set-url", "--", name, url], cancel)
     }
 }

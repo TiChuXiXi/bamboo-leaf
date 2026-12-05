@@ -117,6 +117,8 @@ const messages: Record<string, string> = {
   git_stash_changed: 'Stash 条目已变化，请重新选择。',
   git_stash_empty: '当前没有符合所选范围的改动。',
   git_ref_invalid: '引用名称无效。',
+  git_remote_config_read_only: '此远程地址来自多地址或外部配置，当前无法安全编辑。',
+  git_remote_config_changed: '远程配置已变化，请刷新后重新选择。',
   git_remote_url_invalid: '请输入标准 Git 地址或绝对路径。凭据请由系统 Git 管理。',
   git_remote_lease_required: '缺少与已确认版本一致的远程跟踪引用，请先 Fetch 并复核。',
   git_remote_lease_changed: '服务器引用与已确认的租约不同。Git 已拒绝更新。',
