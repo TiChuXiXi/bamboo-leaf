@@ -1,50 +1,67 @@
-# BambooLeaf（BL）
+# BambooLeaf
 
-面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.3 是 Windows 10/11 x64 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.3) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
+**Windows 上的本地代码与 Git 工作台。** 在一个窗口查看项目、核对代码改动、提交文件和同步分支。普通目录也可以打开，用于编辑和搜索文件。
 
-## 搭建开发环境
+[下载 Windows x64 安装包](https://github.com/TiChuXiXi/bamboo-leaf/releases/download/v0.2.3/BambooLeaf-0.2.3-x64-setup.exe) · [发布记录](https://github.com/TiChuXiXi/bamboo-leaf/releases) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)
 
-Windows x64 需要 MSVC C++ Build Tools、Windows SDK 和 Microsoft Edge WebView2。初始化脚本使用 PowerShell、`curl.exe` 和 `tar.exe`。Node.js、pnpm、Rust、ripgrep、MinGit、包缓存及编译产物放在被 Git 忽略的 `runtime/`。pnpm 会在根目录创建 `node_modules/` 的工具入口。工作台优先使用系统 Git，便携 MinGit 用于本地开发回退。
+## 下载安装
+
+当前发布为 **v0.2.3 预发行版**，支持 **Windows 10 和 Windows 11 x64**。
+
+1. 下载并运行安装包。安装程序会检查 WebView2，缺少时尝试联网下载安装。安装包已包含项目搜索所需的 ripgrep。
+2. 启动 BambooLeaf，选择「打开文件夹」，打开项目目录或 Git 仓库。
+3. 如需使用 Git 功能，请安装 Git for Windows，将 Git 加入 PATH，再重新打开 BambooLeaf。远程同步沿用系统 Git 的配置和认证。
+
+安装包校验值、版本变更和已知限制见 [v0.2.3 发布说明](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.3)。离线安装和升级说明见 [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)。
+
+## 主要功能
+
+- **阅读和编辑代码**。通过项目树、多标签或分屏查看文件。在代码地图上拖动可见区域，快速移动编辑器视图。支持项目全文搜索、文件内查找替换、Markdown 和图片预览。
+- **核对变更**。双击变更文件查看双栏或统一 Diff。未修改的上下文完整可见，滚动后仍可再次跳到差异。可对工作区、所选文件或两个提交开展审阅。
+- **查看提交历史**。按提交时间浏览记录，通过真实父子关系图查看分支与合并。支持按作者、日期、路径筛选。按住 Alt 点击编辑器行尾的提交记录，可定位到对应提交。
+- **提交和同步**。默认勾选要提交的文件，也可以切换到暂存区模式处理部分暂存。顶栏可选择分支，并通过「同步」获取、拉取或推送。「Git」菜单提供远程配置、标签和临时保存等操作。
+- **保存与恢复**。普通文本默认自动保存。遇到磁盘内容变化等写入冲突时保留恢复草稿。外观可以保存为全局默认，也可以为单个项目设置主题。
+
+## 常用操作
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 打开项目文件夹 | `Ctrl+O` |
+| 按名称查找文件 | `Ctrl+P` |
+| 搜索项目中的文本 | `Ctrl+Shift+F` |
+| 在当前文件查找 | `Ctrl+F` |
+| 打开提交区 | `Ctrl+K` |
+| 切换当前标签栏中的标签 | `Ctrl+PageUp` / `Ctrl+PageDown` |
+
+第一次提交时，先在「变更」中勾选文件，双击确认差异，再填写提交说明并点击「提交」。
+
+## 从源码构建
+
+BambooLeaf 使用 Tauri 2 和 Rust 连接本机文件系统与 Git，界面采用 Vue 3，代码编辑和对比由 CodeMirror 6 提供。
+
+在 Windows x64 上准备 PowerShell、MSVC C++ Build Tools、Windows SDK 和 WebView2，然后在仓库根目录运行以下命令。
 
 ```powershell
-# 在项目根目录安装本地工具，再按锁文件安装依赖。
+# 准备本地工具和项目依赖，然后启动开发界面。
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 install
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 dev
 ```
 
 ## 启动与验证
 
-统一使用下表的项目脚本构建。Windows release 输出为 `runtime/cargo-target/release/BambooLeaf.exe`，桌面截图和回归日志放在 `runtime/artifacts`。
-
-| 操作 | 命令 |
+| 用途 | 命令 |
 | --- | --- |
-| 开发启动 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 dev` |
-| 前端类型检查、Rust 格式与编译检查 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 check` |
-| 前端和 Rust 测试 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 test` |
-| Windows release 构建 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 build` |
-| 启动已构建的 release | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 start` |
+| 类型、格式和编译检查 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 check` |
+| 运行前端和 Rust 测试 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 test` |
+| 构建 Windows Release | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 build` |
+| 启动已构建的 Release | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 start` |
 | 生成 NSIS 安装包 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 bundle` |
-| 在 Windows 临时目录生成隔离测试样本 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/new-m0-fixtures.ps1` |
-| 在交互式桌面验证原生目录选择与多窗口 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-m0-desktop.ps1` |
-| 在交互式桌面复验 M1 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m1-desktop.mjs` |
-| 复验 Git 专项日常闭环 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-git-ux-desktop.mjs g5` |
-| 在交互式桌面复验 M2 Git 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m2-desktop.mjs` |
-| 在交互式桌面复验 M3 历史与行归因（含 20,050 个提交） | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m3-desktop.mjs` |
-| 在交互式桌面复验 M4 冲突、高级 Git、远程及按块暂存 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m4-desktop.mjs` |
-| 在交互式桌面复验 M5 审阅、主题及文件预览 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m5-desktop.mjs` |
-| 复验 M6 实际 NSIS 安装、升级、离线使用及卸载 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m6-installer.mjs` |
-| 采集 M6 发行包启动、响应、内存、CPU 及忽略树样本 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m6-performance.mjs quick` |
-| 采集 M6 发行包四小时混用样本 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m6-performance.mjs soak` |
-| 复验 M0 资源基线 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/measure-m0.ps1` |
 
-历史 M6 安装与性能复验使用临时安装位置和独立配置。将 `BAMBOOLEAF_M6_FIXTURES` 设置为 `runtime` 之外的历史夹具目录。目录包含当时的 `code-workspace-0.2.0-x64-setup.exe`、`upgrade-from-0.1.0-x64-setup.exe`，以及首次安装测试留存的 `installed-0.2.0` 性能夹具。边界测试直接使用当前 BambooLeaf release，原始性能样本仍写入 `runtime/artifacts/M6/`。桌面回归默认在系统临时目录创建 WebView2 测试配置。
+可执行文件输出到 `runtime/cargo-target/release/BambooLeaf.exe`，安装包位于 `runtime/cargo-target/release/bundle/nsis/`。桌面验收截图和日志保存在 `runtime/artifacts/`。
 
-开发版可执行文件为 `runtime/cargo-target/release/BambooLeaf.exe`。NSIS 打包沿用现有安装登记，供旧版升级使用。M0 资源基线写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
+[Git 工作流验收](docs/acceptance/GIT_UX.md) · [桌面界面验收](docs/acceptance/UI_REDESIGN.md) · [Windows 发行验收](docs/acceptance/M6.md) · [项目设计](docs/design/CODE_WORKSPACE_DESIGN.md) · [协作规范](AGENTS.md)
 
-从左侧工具轨切换项目、变更、搜索和历史。Ctrl+P 打开文件名查找，Ctrl+Shift+F 打开项目全文搜索。版本历史支持拖动、收起、最大化和横跨工作区。打开已跟踪文本后，按住 Alt 点击行尾提交记录可定位到提交。编辑器更多菜单可打开文件历史和各行提交记录。
+## 许可
 
-在「变更」中勾选文件、双击查看差异，再提交或提交并推送。Ctrl+K 打开提交区。「更多变更操作」可打开暂存区模式和变更审阅。顶栏分支按钮用于选择分支，「同步」用于获取、拉取和推送，Git 菜单提供版本标签、临时保存、冲突恢复及远程仓库设置。「查看 Git 差异块」可暂存或移出单个差异块。
-
-[Git 专项重构验收](docs/acceptance/GIT_UX.md)
-
-[桌面界面重构验收](docs/acceptance/UI_REDESIGN.md) · [协作规范](AGENTS.md) · [任务索引](.project-memory/tasks/index.md)
+BambooLeaf 按 MIT 许可证发布。 [许可证](LICENSE) · [第三方组件声明](docs/THIRD_PARTY.md)
