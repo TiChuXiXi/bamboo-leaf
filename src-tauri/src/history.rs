@@ -16,6 +16,7 @@ const LOG_FORMAT: &str = "--format=%x1e%H%x00%P%x00%an%x00%aI%x00%D%x00%s";
 pub enum Read {
     Log {
         reference: String,
+        exclude: Option<String>,
         offset: usize,
         stamp: Option<String>,
         author: String,
@@ -336,6 +337,7 @@ fn hashes(
 fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, String> {
     let Read::Log {
         reference,
+        exclude,
         offset,
         stamp,
         author,
@@ -387,7 +389,16 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
     if *follow && (path.is_empty() || reference == "all") {
         return Err("git_history_follow".into());
     }
-    let matches = hashes(repo, text, start.as_deref(), cancel)?;
+    let excluded = exclude
+        .as_deref()
+        .map(|value| resolve(repo, value, cancel))
+        .transpose()?;
+    let mut matches = hashes(repo, text, start.as_deref(), cancel)?;
+    if let (Some(commits), Some(oid)) = (&mut matches, &excluded) {
+        commits.retain(|commit| {
+            run(repo, &["merge-base", "--is-ancestor", commit, oid], cancel).is_err()
+        });
+    }
     let empty = matches.as_ref().is_some_and(Vec::is_empty)
         || (matches.is_none()
             && start.is_none()
@@ -452,6 +463,13 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
         if let Some(ref head) = initial.head {
             args.push(head);
         }
+    }
+    let excluded_revision;
+    if matches.is_none()
+        && let Some(excluded) = excluded.as_ref()
+    {
+        excluded_revision = format!("^{excluded}");
+        args.push(&excluded_revision);
     }
     if matches.is_none() && !text.is_empty() {
         args.push(&grep_opt);

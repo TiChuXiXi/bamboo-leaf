@@ -20,3 +20,9 @@
 - Windows release 与 `scripts/test-git-ux-desktop.mjs g2` 通过。在真实仓库中勾选后 Index 仍为空；双击打开基于实际版本的差异。确认框提示未保存文件使用磁盘版本；确认期间外部修改同一文件后，写入被拒，HEAD 与 Index 保持原值。
 - 重新确认后只提交所选文件，未选新增文件保持未跟踪，未保存编辑器内容仍可见。已有未选暂存或同文件混合暂存时，普通模式交由专业模式处理。专业模式按复核的 Index 提交，磁盘上的其余内容与未选新增文件保留。
 - 普通模式通过临时 Index 生成候选树，在实际 Index 锁内重新生成及校验后提交。配置了可能改变候选内容的提交钩子的仓库通过专业模式继续使用现有 Git 钩子。截图位于 `runtime/artifacts/git-ux/g2/`。
+
+## G3 · 分支与同步
+
+- Windows release 与 `scripts/test-git-ux-desktop.mjs g3` 通过。分支选择器搜索真实分支并实际切换；新建的无关联分支先建立与 origin/main 的跟踪关系，Git CLI 读回关联成功。
+- Push 更新 bare remote；第二个 clone 推入新的版本后，Fetch 只更新跟踪引用，Pull 确认后才移动本地 HEAD。创建分叉后，本地 HEAD 与服务器分支在拒绝拉取、拒绝推送后均保持原值。待推送历史只返回本地独有的真实提交。
+- 单独的 Git 菜单、同步菜单与分支选择器截图，及 CLI ref 证据位于 `runtime/artifacts/git-ux/g3/`。

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type { DiffSide } from './git-workspace'
 
 /** The dedicated Git dialog to show for one explicit entry point. */
-export type AdvancedPane = 'operations' | 'merge' | 'rebase' | 'cherry_pick' | 'revert' | 'stash' | 'refs' | 'tags' | 'remotes'
+export type AdvancedPane = 'recovery' | 'merge' | 'rebase' | 'cherry_pick' | 'revert' | 'stash' | 'tags' | 'remotes'
 
 export type AdvancedAction =
   | 'merge' | 'rebase' | 'cherry_pick' | 'revert'
@@ -24,6 +24,7 @@ export interface AdvancedOptions {
   restoreIndex?: boolean
   encoding?: string
   result?: string
+  track?: boolean
 }
 
 export interface StashEntry { selector: string; oid: string; parents: string[]; date: string; message: string }
@@ -44,9 +45,9 @@ export function advancedRead<Query extends keyof Queries>(repo: string, kind: Qu
 }
 
 export const advancedLabels: Record<AdvancedAction, string> = {
-  merge: '合并', rebase: '变基', cherry_pick: '拣选提交', revert: '反向提交',
+  merge: '合并分支', rebase: '重新整理提交历史（Rebase）', cherry_pick: '应用指定提交', revert: '新建提交撤销该修改',
   advanced_continue: '继续操作', advanced_abort: '中止操作', advanced_skip: '跳过当前提交',
-  stash_save: '保存 Stash', stash_apply: '应用 Stash', stash_pop: '弹出 Stash', stash_drop: '删除 Stash',
+  stash_save: '暂时保存修改', stash_apply: '恢复并保留记录', stash_pop: '恢复后移除记录', stash_drop: '删除记录',
   tag_create: '创建标签', tag_delete: '删除本地标签', tag_checkout: '检出标签', tag_push: '推送标签', tag_delete_remote: '删除远程标签',
   branch_at: '从版本创建分支', branch_track: '跟踪远程分支', branch_delete_force: '强制删除本地分支',
   remote_add: '添加远程', remote_edit: '编辑远程', remote_remove: '删除远程',

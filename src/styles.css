@@ -962,3 +962,12 @@ button { font: inherit; }
 .git-panel .git-row .git-file { height: 26px; }
 .git-panel .git-row .git-file-path { white-space: nowrap; max-width: 100%; }
 .git-panel .git-mutations .git-refs { margin: 0; padding-block: 2px; }
+
+/* Keep branch navigation and the task dialogs compact at both full and narrow desktop widths. */
+.branch-picker { width: min(360px, calc(100vw - 42px)); display: grid; gap: 8px; }
+.branch-picker-tree { height: min(285px, 43vh); overflow: auto; }
+.branch-picker-actions, .git-task-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.branch-picker-actions > .file-name { flex: 1; }
+.git-task-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 28px); overflow: auto; }
+.git-task-dialog label, .git-task-context { display: grid; gap: 5px; }
+.git-task-context { overflow-wrap: anywhere; }

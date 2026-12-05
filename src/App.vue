@@ -28,9 +28,11 @@ import type { AppearanceView, Theme } from './appearance-client'
 import type { Appearance } from './theme'
 import { useWorkspace } from './workspace-store'
 import { useGitWorkspace } from './git-workspace'
-import type { Comparison, DiffTarget, DiffViewState, Repository } from './git-workspace'
+import type { Branch, Comparison, DiffTarget, DiffViewState, Repository } from './git-workspace'
 import type { AdvancedPane } from './git-advanced'
-import type { FileHistoryTarget, RevisionDiff } from './git-history'
+import { branchCommands, branchRef, remoteBranch } from './git-branches'
+import type { BranchCommand } from './git-branches'
+import type { FileHistoryTarget, HistoryNavigation, RevisionDiff } from './git-history'
 import { useBlame } from './blame'
 
 const EditorPane = defineAsyncComponent(() => import('./EditorPane.vue'))
@@ -40,6 +42,8 @@ const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiff = defineAsyncComponent(() => import('./GitDiff.vue'))
 const GitHistory = defineAsyncComponent(() => import('./GitHistory.vue'))
 const GitAdvanced = defineAsyncComponent(() => import('./GitAdvanced.vue'))
+const GitBranches = defineAsyncComponent(() => import('./GitBranches.vue'))
+const GitSync = defineAsyncComponent(() => import('./GitSync.vue'))
 const GitConflict = defineAsyncComponent(() => import('./GitConflict.vue'))
 const BlameDialog = defineAsyncComponent(() => import('./BlameDialog.vue'))
 const GitReview = defineAsyncComponent(() => import('./GitReview.vue'))
@@ -205,6 +209,7 @@ const historyDockStyle = computed(() => ({
   '--history-inset': historyFullWidth.value || overlaySidebar.value || !sidebarShown.value ? '0px' : String(shownSidebarSize.value),
 }))
 const historyTarget = ref<FileHistoryTarget>()
+const historyNavigation = ref<HistoryNavigation>()
 const historyGeneration = ref(0)
 const blameMode = ref('line')
 const blameDialog = ref(false)
@@ -256,7 +261,13 @@ function selectEditorAction(action: string) {
 let historyNonce = 0
 const advancedOpen = ref(false)
 const advancedSource = ref<string>()
-const advancedPane = ref<AdvancedPane>('operations')
+const advancedPane = ref<AdvancedPane>('recovery')
+const advancedScopeTitle = ref('')
+const branchesOpen = ref(false)
+const syncOperation = ref<'fetch' | 'pull' | 'push' | 'inspect'>()
+const contextBranch = shallowRef<{ branch: Branch; x: number; y: number }>()
+const branchDialog = shallowRef<{ operation: 'create' | 'rename' | 'track'; branch?: Branch }>()
+const branchInput = ref('')
 const conflictPath = ref<string>()
 const conflictDirty = ref(false)
 const gitRepo = git.repo
@@ -266,6 +277,7 @@ const gitCounts = computed(() => {
   const current = gitSnapshot.value
   if (!current) return null
   return {
+    tracked: current.changes.filter(row => !row.conflict && !row.untracked && !row.ignored).length,
     staged: current.changes.filter(row => !row.conflict && row.index !== '.').length,
     unstaged: current.changes.filter(row => !row.conflict && !row.untracked && !row.ignored && row.worktree !== '.').length,
     untracked: current.changes.filter(row => row.untracked).length,
@@ -321,27 +333,139 @@ const toolbarMenu = [
   ...appearanceOptions.map(option => ({ label: option.label + '主题', key: option.value })),
 ]
 // The branch and synchronization menus share the same repository command dispatcher.
-const syncMenu = [{ label: '获取 Fetch', key: 'fetch' }, { label: '快进拉取', key: 'pull' }, { label: '推送', key: 'push' }]
-const gitMenu = [
-  { label: '分支', key: 'refs' },
-  { label: '合并分支', key: 'merge' }, { label: '变基', key: 'rebase' },
-  { label: 'Stash', key: 'stash' }, { label: '标签', key: 'tags' }, { label: '管理远程仓库', key: 'remotes' },
-  ...syncMenu,
-  { label: '高级 Git', key: 'advanced' }, { label: '变更审阅', key: 'review' },
+const syncMenu = [
+  { label: '获取远程信息', key: 'fetch' }, { label: '拉取更新', key: 'pull' },
+  { label: '推送提交', key: 'push' }, { label: '查看待同步提交', key: 'inspect' },
 ]
+const gitMenu = computed(() => [
+  { type: 'group' as const, key: 'changes', label: '修改与提交', children: [
+    { label: '提交  Ctrl+K', key: 'commit' }, { label: '提交并推送', key: 'commit-push' },
+    { label: '查看工作区变更', key: 'changes-view' },
+    ...(gitSnapshot.value?.operation ? [{ label: '处理进行中的操作', key: 'recovery' }] : []),
+  ] },
+  { type: 'group' as const, key: 'sync', label: '远程同步', children: syncMenu },
+  { type: 'group' as const, key: 'versions', label: '分支与版本', children: [
+    { label: '新建分支', key: 'branch-create' }, { label: '浏览分支', key: 'branches' },
+    { label: '合并分支', key: 'merge' }, { label: '版本标签', key: 'tags' }, { label: '版本历史', key: 'history' },
+  ] },
+  { label: '临时保存修改与记录', key: 'stash' },
+  { type: 'group' as const, key: 'configuration', label: '仓库设置', children: [
+    { label: '远程仓库设置', key: 'remotes' },
+    { label: professionalCommit.value ? '按文件选择提交' : '显示暂存区', key: 'commit-mode' },
+  ] },
+  { label: '重新整理提交历史（Rebase）', key: 'rebase' },
+])
+const branchWritable = computed(() => !!gitSnapshot.value?.writable && !gitSnapshot.value.operation && !git.action.value && !git.loading.value)
+const branchClean = computed(() => !dirtyPaths.value.length && !gitSnapshot.value?.changes.some(row => !row.ignored))
+const branchMenu = computed(() => contextBranch.value
+  ? branchCommands(contextBranch.value.branch, gitSnapshot.value?.branch, branchWritable.value, branchWritable.value && branchClean.value,
+    git.refs.value?.remotes ?? []).filter(item => item.key !== 'favorite') : [])
+const syncTooltip = computed(() => git.refs.value?.lastFetch
+  ? '跟踪信息 · 最近获取 ' + new Date(git.refs.value.lastFetch * 1000).toLocaleString()
+  : '暂无获取时间，显示本地跟踪信息')
 
-/** Runs a repository command with the same dirty-buffer and snapshot checks as the Git panel. */
+/** Opens the change tool and takes the user to the requested field without changing the editor tab. */
+function showCommitPanel(focus: boolean, push = false) {
+  if (!gitVisible.value || !sidebarShown.value) switchTool('changes')
+  if (!focus) return
+  void nextTick(() => {
+    const field = document.querySelector<HTMLInputElement>('input[placeholder="提交说明"]')
+    field?.focus()
+    if (push) git.notice.value = '勾选本次提交的文件并填写说明后，选择「提交并推送」。'
+  })
+}
+
+/** Routes one menu intent to its own view, range or explicit operation dialog. */
 function selectGitMenu(key: string) {
-  if (key === 'advanced') { openAdvanced(); return }
-  if (key === 'review') { toggleReview(); return }
-  if (key === 'refs' || key === 'merge' || key === 'rebase' || key === 'stash' || key === 'tags' || key === 'remotes') {
+  if (key === 'fetch' || key === 'pull' || key === 'push' || key === 'inspect') {
+    git.notice.value = ''
+    syncOperation.value = key
+  } else if (key === 'merge' || key === 'rebase' || key === 'stash' || key === 'tags' || key === 'remotes' || key === 'recovery') {
     openAdvanced(undefined, key)
+  } else if (key === 'branches') branchesOpen.value = true
+  else if (key === 'history') showHistoryRange('all')
+  else if (key === 'branch-create') openBranchDialog('create')
+  else if (key === 'commit-mode') { professionalCommit.value = !professionalCommit.value; showCommitPanel(false) }
+  else if (key === 'commit' || key === 'commit-push' || key === 'changes-view') showCommitPanel(key !== 'changes-view', key === 'commit-push')
+}
+
+/** Selects an explicit branch or two-tip synchronization range for history without checking it out. */
+function showHistoryRange(reference: string, exclude?: string) {
+  syncOperation.value = undefined
+  historyTarget.value = undefined
+  historyNavigation.value = { reference, exclude, nonce: ++historyNonce }
+  historyVisible.value = true
+}
+
+/** Opens and prefills the form for create, rename, or remote tracking. */
+function openBranchDialog(operation: 'create' | 'rename' | 'track', branch?: Branch) {
+  if (!branchWritable.value) return
+  branchDialog.value = { operation, branch }
+  branchInput.value = operation === 'rename' ? branch?.name ?? '' : operation === 'track' && branch
+    ? remoteBranch(branch, git.refs.value?.remotes ?? [])?.target ?? '' : ''
+}
+
+/** Executes the explicit naming action using the selected source version and current scope. */
+async function applyBranchName() {
+  const task = branchDialog.value
+  const snapshot = gitSnapshot.value
+  const name = branchInput.value.trim()
+  if (!task || !snapshot || !name || !branchWritable.value || task.operation === 'track' && !branchClean.value) return
+  const branch = task.branch
+  const kind = task.operation === 'rename' ? 'branch_rename' : task.operation === 'track' ? 'branch_track' : branch ? 'branch_at' : 'branch_create'
+  const options = branch ? { source: task.operation === 'track' ? branchRef(branch) : branch.oid, expected: branch.oid } : undefined
+  const target = task.operation === 'rename' ? branch?.name : name
+  if (await git.run(kind, { target, renamed: name, options, confirmed: true }, snapshot.stamp)) branchDialog.value = undefined
+}
+
+/** Shows a branch's available commands from the history reference tree. */
+function showBranchContext(reference: string, event: MouseEvent) {
+  const branch = git.refs.value?.branches.find(item => branchRef(item) === reference)
+  if (branch) contextBranch.value = { branch, x: event.clientX, y: event.clientY }
+}
+
+/** Dispatches the context menu only if its original branch still belongs to this repository. */
+function selectBranchContext(key: BranchCommand) {
+  const branch = contextBranch.value?.branch
+  contextBranch.value = undefined
+  if (branch) void applyBranchCommand(key, branch)
+}
+
+/** Applies an action to this exact reference. Risky commands require separate confirmation. */
+async function applyBranchCommand(key: BranchCommand, branch: Branch) {
+  const snapshot = gitSnapshot.value
+  const repo = gitRepo.value
+  const reference = branchRef(branch)
+  if (key === 'browse') { showHistoryRange(reference); return }
+  if (key === 'compare' && snapshot?.head) {
+    historyTarget.value = undefined
+    historyNavigation.value = { left: snapshot.head, right: branch.oid, nonce: ++historyNonce }
+    historyVisible.value = true
     return
   }
-  const snapshot = gitSnapshot.value
-  if (!snapshot?.writable || git.action.value || snapshot.operation) return
-  if (key === 'pull' && dirtyPaths.value.length) { status.value = '请先处理未保存文件，再拉取。'; return }
-  if (key === 'fetch' || key === 'pull' || key === 'push') void git.run(key, {}, snapshot.stamp)
+  if (!snapshot || repo === null || !branchWritable.value) return
+  if (key === 'create' || key === 'rename' || key === 'track') { openBranchDialog(key, branch); return }
+  if (key === 'merge' || key === 'rebase') {
+    openAdvanced(branch.oid, key, branch.name + ' → ' + snapshot.branch)
+    return
+  }
+  const remote = remoteBranch(branch, git.refs.value?.remotes ?? [])
+  if (key === 'switch') {
+    if (!branchClean.value) { git.notice.value = '请先处理未保存或未提交的改动。'; return }
+    await git.run('branch_switch', { target: branch.name, options: { expected: branch.oid } }, snapshot.stamp)
+  } else if (remote && (key === 'removeRemote' || key === 'forcePush')) {
+    const heading = key === 'removeRemote' ? '删除服务器上的分支 ' : '强制推送 ' + snapshot.branch + ' 到 '
+    if (!await confirmAction(heading + branch.name + '？\n\n服务器版本必须仍是 ' + branch.oid) || gitRepo.value !== repo) return
+    await git.run(key === 'removeRemote' ? 'branch_delete_remote' : 'push_lease', {
+      ...remote, options: { expected: branch.oid }, confirmed: true,
+    }, snapshot.stamp)
+  } else if (!branch.remote && (key === 'remove' || key === 'forceRemove')) {
+    const message = key === 'remove' ? 'Git 会检查是否已经合并。' : '尚未合并的提交可能失去分支入口。'
+    if (!await confirmAction('删除本地分支 ' + branch.name + '？\n\n' + message) || gitRepo.value !== repo) return
+    await git.run(key === 'remove' ? 'branch_delete' : 'branch_delete_force', {
+      target: branch.name, options: { expected: branch.oid }, confirmed: true,
+    }, snapshot.stamp)
+  }
 }
 
 /** Dispatches a compact toolbar entry. Reuses the same actions as the full-width toolbar. */
@@ -781,6 +905,7 @@ async function showFileHistory(path?: string, oid?: string, original?: string | 
   if (gitRepo.value !== repository.id) await git.select(repository.id)
   if (gitRepo.value !== repository.id) return
   blameDialog.value = false
+  historyNavigation.value = undefined
   historyTarget.value = { path: original ?? gitPath, oid, nonce: ++historyNonce }
   historyVisible.value = true
 }
@@ -788,13 +913,16 @@ async function showFileHistory(path?: string, oid?: string, original?: string | 
 /** Opens read-only history for the selected changed path in the active repository. */
 function showChangeHistory(path: string) {
   if (gitRepo.value === null) return
+  historyNavigation.value = undefined
   historyTarget.value = { path, nonce: ++historyNonce }
   historyVisible.value = true
 }
 
-/** Opens advanced Git for this repository with an optional previously selected commit. */
-function openAdvanced(source?: string, pane: AdvancedPane = 'operations') {
+/** Opens one dedicated Git operation, optionally bound to an already selected commit. */
+function openAdvanced(source?: string, pane: AdvancedPane = 'recovery', scopeTitle = '') {
   if (gitRepo.value === null) return
+  git.notice.value = ''
+  advancedScopeTitle.value = scopeTitle
   advancedSource.value = source
   advancedPane.value = pane
   advancedOpen.value = true
@@ -808,7 +936,7 @@ function openConflict(path: string) {
   conflictPath.value = path
 }
 
-/** Returns to the advanced controls after resolving or closing a conflict. */
+/** Returns to the operation's conflict and recovery controls after closing the resolver. */
 function closeConflict() {
   conflictPath.value = undefined
   conflictDirty.value = false
@@ -1210,7 +1338,7 @@ async function closeWindow() {
 /** Handles project shortcuts independently of the active input component. */
 function keyboard(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || settingsOpen.value || confirmDialog.value || quickSearchOpen.value ||
-      advancedOpen.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
+      advancedOpen.value || branchesOpen.value || syncOperation.value || branchDialog.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
   const key = event.key.toLowerCase()
   if (reviewVisible.value && sidebarShown.value && !settingsOpen.value && !confirmDialog.value &&
       event.altKey && !event.ctrlKey && !(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLTextAreaElement)) {
@@ -1229,8 +1357,7 @@ function keyboard(event: KeyboardEvent) {
     toggleReview()
   } else if (key === 'k' && !event.shiftKey && gitRepo.value !== null && !settingsOpen.value && !confirmDialog.value) {
     event.preventDefault()
-    if (!gitVisible.value || !sidebarShown.value) switchTool('changes')
-    void nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="提交说明"] input, input[aria-label="提交说明"]')?.focus())
+    showCommitPanel(true)
   } else if (key === 'p' && ws.snapshot && !settingsOpen.value && !confirmDialog.value) {
     event.preventDefault()
     quickSearchOpen.value = true
@@ -1257,7 +1384,18 @@ function focusedWindow() {
 }
 
 watch(() => ws.snapshot?.root, root => { if (root) void initialize() })
-watch(gitRepo, () => { closeDiff(); diffTabs.value = []; historyTarget.value = undefined; if (gitRepo.value === null) closeReview() })
+watch(gitRepo, () => {
+  closeDiff()
+  diffTabs.value = []
+  historyTarget.value = undefined
+  historyNavigation.value = undefined
+  branchDialog.value = undefined
+  branchesOpen.value = false
+  contextBranch.value = undefined
+  syncOperation.value = undefined
+  advancedOpen.value = false
+  if (gitRepo.value === null) closeReview()
+})
 watch(() => [active.value, second.value], () => { blameDialog.value = false })
 watch(gitVisible, shown => { if (shown) gitPanelOpened.value = true })
 watch(reviewVisible, shown => { if (shown) reviewOpened.value = true })
@@ -1267,6 +1405,10 @@ watch(historyVisible, value => {
   else historyMaximized.value = false
 })
 watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
+watch(() => git.refs.value?.branches.map(item => item.name + ':' + item.oid + ':' + (item.symbolic ?? '')).join('\n'), (next, previous) => {
+  if (next !== previous) historyGeneration.value++
+})
+watch(git.notice, message => { if (message && message !== 'Git 操作完成' && !syncOperation.value && !gitVisible.value) status.value = message })
 watch(() => gitSnapshot.value?.stamp, () => { if (reviewVisible.value) reviewGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
   themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value, historyFiltersShown.value, professionalCommit.value,
@@ -1341,17 +1483,23 @@ onBeforeUnmount(() => {
         </div>
         <div v-else class="caption-drag" :data-tauri-drag-region="integratedFrame ? '' : undefined" />
         <div class="toolbar-commands" :data-tauri-drag-region="integratedFrame ? '' : undefined">
-          <NDropdown v-if="gitRepo !== null" trigger="click" :options="gitMenu" @select="selectGitMenu">
-            <NButton size="small" secondary class="toolbar-branch" aria-label="分支与同步" :title="gitSnapshot?.branch ?? 'Git'">
-              <NIcon :component="GitBranch" /><span class="toolbar-extra file-name">{{ gitSnapshot?.branch ?? 'Git' }}</span><NIcon :component="ChevronDown" />
-            </NButton>
-          </NDropdown>
+          <NPopover v-if="gitRepo !== null" v-model:show="branchesOpen" trigger="click" placement="bottom-end" :show-arrow="false">
+            <template #trigger>
+              <NButton size="small" secondary class="toolbar-branch" aria-label="选择分支" :aria-expanded="branchesOpen">
+                <NIcon :component="GitBranch" /><span class="toolbar-extra file-name">{{ gitSnapshot?.branch ?? '未处于分支' }}</span><NIcon :component="ChevronDown" />
+              </NButton>
+            </template>
+            <GitBranches v-if="branchesOpen" v-model:opened="branchesOpen" :git="git" :dirty="!!dirtyPaths.length" @command="applyBranchCommand" />
+          </NPopover>
           <NDropdown v-if="gitRepo !== null" trigger="click" :options="syncMenu" @select="selectGitMenu">
-            <NButton size="small" quaternary title="同步" aria-label="同步" class="toolbar-sync">
+            <NButton size="small" quaternary :title="syncTooltip" aria-label="同步" class="toolbar-sync">
               <NIcon :component="RefreshCw" /><span class="toolbar-extra">同步</span>
               <span v-if="gitSnapshot?.ahead" class="sync-count">↑{{ gitSnapshot.ahead }}</span>
               <span v-if="gitSnapshot?.behind" class="sync-count">↓{{ gitSnapshot.behind }}</span>
             </NButton>
+          </NDropdown>
+          <NDropdown v-if="gitRepo !== null" trigger="click" :options="gitMenu" @select="selectGitMenu">
+            <NButton size="small" quaternary aria-label="Git 菜单">Git<NIcon :component="ChevronDown" /></NButton>
           </NDropdown>
           <NButton v-if="!ws.snapshot" quaternary size="small" title="打开文件夹" aria-label="打开文件夹" :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
             <NIcon :component="FolderOpen" />
@@ -1584,6 +1732,7 @@ onBeforeUnmount(() => {
           <GitHistory v-if="historyOpened" v-show="historyVisible" v-model:filters-shown="historyFiltersShown"
             :opened="historyVisible" :repo="gitRepo" :repository-root="gitChosen?.root" :branch="gitSnapshot?.branch" :target="historyTarget"
             :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :details-style="regions.details"
+            :navigation="historyNavigation" @ref-menu="showBranchContext"
             @close="historyVisible = false" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">
             <template #heading>
               <NButton quaternary size="small" class="history-title" :aria-expanded="historyVisible" @click="toggleHistory">
@@ -1660,9 +1809,12 @@ onBeforeUnmount(() => {
         <span class="status-project" :title="ws.snapshot.root"><NIcon :component="Folder" /> {{ workspaceName }}</span>
         <span v-if="gitCounts" class="status-changes" :title="gitChosen?.root">
           <span>变更</span>
-          <span data-state="index">已暂存 {{ gitCounts.staged }}</span>
-          <span data-state="working">未暂存 {{ gitCounts.unstaged }}</span>
-          <span data-state="untracked">未跟踪 {{ gitCounts.untracked }}</span>
+          <template v-if="professionalCommit">
+            <span data-state="index">已暂存 {{ gitCounts.staged }}</span>
+            <span data-state="working">未暂存 {{ gitCounts.unstaged }}</span>
+          </template>
+          <span v-else data-state="working">{{ gitCounts.tracked }} 个变更文件</span>
+          <span data-state="untracked">{{ gitCounts.untracked }} 个新文件</span>
           <span v-if="gitCounts.conflicts" data-state="conflict">冲突 {{ gitCounts.conflicts }}</span>
         </span>
         <span v-else-if="ws.snapshot.git.kind === 'repository'" :title="ws.snapshot.git.root">
@@ -1689,7 +1841,28 @@ onBeforeUnmount(() => {
       <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
         :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"
         :style="[styles, regions.overlay]" :apply="applySettings" @preview="previewTheme" @close="closeSettings" />
-      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :dirty="dirtyPaths" :source="advancedSource" :pane="advancedPane"
+      <GitSync v-if="syncOperation && gitRepo !== null" :style="[styles, regions.overlay]" :mode="syncOperation"
+        :git="git" :dirty="!!dirtyPaths.length" :confirm="confirmAction" @close="syncOperation = undefined"
+        @settings="syncOperation = undefined; openAdvanced(undefined, 'remotes')"
+        @history="showHistoryRange" @merge="syncOperation = undefined; openAdvanced(undefined, 'merge')" />
+      <NDropdown trigger="manual" :options="branchMenu" :show="!!contextBranch" :x="contextBranch?.x" :y="contextBranch?.y"
+        @clickoutside="contextBranch = undefined" @select="selectBranchContext" />
+      <NModal :show="!!branchDialog" preset="card" class="git-task-dialog" :mask-closable="false"
+        :title="branchDialog?.operation === 'rename' ? '重命名分支' : branchDialog?.operation === 'track' ? '建立本地分支并切换' : '新建分支'"
+        @update:show="value => { if (!value && !git.action.value) branchDialog = undefined }">
+        <div class="advanced-group">
+          <span class="side-note">{{ gitChosen?.root }} · {{ branchDialog?.branch?.name ?? gitSnapshot?.branch }}</span>
+          <NInput v-model:value="branchInput" placeholder="本地分支名称" aria-label="本地分支名称" @keydown.enter="applyBranchName" />
+          <NAlert v-if="git.notice.value" type="info">{{ git.notice.value }}</NAlert>
+        </div>
+        <template #footer>
+          <div class="git-task-actions">
+            <NButton size="small" :disabled="!!git.action.value" @click="branchDialog = undefined">取消</NButton>
+            <NButton size="small" type="primary" :disabled="!branchInput.trim() || !branchWritable" @click="applyBranchName">确认分支操作</NButton>
+          </div>
+        </template>
+      </NModal>
+      <GitAdvanced v-if="advancedOpen && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :dirty="dirtyPaths" :source="advancedSource" :pane="advancedPane" :scope-title="advancedScopeTitle"
         :generation="historyGeneration" :confirm="confirmAction" @close="advancedOpen = false"
         @diff="openStashDiff" @conflict="openConflict" />
       <GitConflict v-if="conflictPath && gitRepo !== null" :style="[styles, regions.overlay]" :git="git" :path="conflictPath" :dirty="dirtyPaths"

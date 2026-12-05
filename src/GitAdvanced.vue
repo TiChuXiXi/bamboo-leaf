@@ -14,7 +14,8 @@ const props = defineProps<{
   git: GitWorkspace
   dirty: string[]
   source?: string
-  pane?: AdvancedPane
+  pane: AdvancedPane
+  scopeTitle?: string
   generation: number
   confirm: (message: string) => Promise<boolean>
 }>()
@@ -23,18 +24,16 @@ const { repo, snapshot, refs, action, notice } = props.git
 const data = shallowRef<Overview>()
 const loading = ref(false)
 const error = ref('')
-const pane = computed(() => props.pane ?? 'operations')
+const pane = computed(() => props.pane)
 const title = computed(() => {
-  if (pane.value === 'refs') return '分支管理'
-  if (pane.value === 'tags') return '标签管理'
-  if (pane.value === 'remotes') return '管理远程仓库'
-  if (pane.value === 'operations') return '高级 Git'
-  if (pane.value === 'stash') return 'Stash'
+  if (pane.value === 'tags') return '版本标签'
+  if (pane.value === 'remotes') return '远程仓库设置'
+  if (pane.value === 'recovery') return '处理进行中的操作'
+  if (pane.value === 'stash') return '临时保存修改'
   return advancedLabels[pane.value]
 })
 const source = ref(props.source ?? '')
 const selectedRef = ref<string | null>(null)
-const name = ref('')
 const mainline = ref<number | null>(null)
 const mode = ref<'configured' | 'ff' | 'merge' | 'rebase'>('configured')
 const stashSelector = ref<string | null>(null)
@@ -48,7 +47,6 @@ const selectedTag = ref<string | null>(null)
 const remote = ref<string | null>(null)
 const remoteName = ref('')
 const remoteUrl = ref('')
-const favored = ref<string[]>([])
 let generation = 0
 let comparisonRequest = 0
 let reloadPending = false
@@ -74,7 +72,7 @@ const referenceOptions = computed(() => {
   const tags = data.value?.tags ?? []
   return [
     { type: 'group' as const, key: 'local', label: '本地分支', children: local.map(item => ({
-      label: (favored.value.includes(item.name) ? '★ ' : '') + item.name + (item.checkedOut ? ' · 已检出' : ''),
+      label: item.name + (item.checkedOut ? ' · 已检出' : ''),
       value: refName(item.name, false),
     })) },
     { type: 'group' as const, key: 'remote', label: '远程跟踪分支', children: remotes.map(item => ({ label: item.name, value: refName(item.name, true) })) },
@@ -89,26 +87,6 @@ const operationText: Record<string, string> = { merge: '合并', rebase: '变基
 
 /** Builds the fully qualified reference from an already loaded native branch record. */
 function refName(value: string, fromRemote: boolean) { return (fromRemote ? 'refs/remotes/' : 'refs/heads/') + value }
-
-/** Returns the per-repository preference key for favorite branch names. */
-function preferenceKey() { return 'code-workspace.favorite-branches.' + (props.git.chosen.value?.root ?? '') }
-
-/** Restores the names saved for this repository. Invalid legacy values are ignored. */
-function readFavorites() {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(preferenceKey()) ?? '[]')
-    favored.value = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string').slice(0, 100) : []
-  } catch { favored.value = [] }
-}
-
-/** Toggles one favorite reference in the workbench profile without changing Git. */
-function toggleFavorite() {
-  const branch = pickedBranch.value
-  if (!branch || branch.remote) return
-  favored.value = favored.value.includes(branch.name) ? favored.value.filter(name => name !== branch.name)
-    : [...favored.value, branch.name].slice(-100)
-  try { localStorage.setItem(preferenceKey(), JSON.stringify(favored.value)) } catch { /* The active selection still works. */ }
-}
 
 /** Reads the current reflog and refs for this modal and discards results after a repo change. */
 async function reload() {
@@ -152,7 +130,7 @@ async function perform(kind: AdvancedAction, fields: {
     error.value = '编辑器有未保存内容。先保存或关闭相关标签，再执行此工作区操作。'
     return false
   }
-  const target = fields.target ?? fields.remote ?? ''
+  const target = props.scopeTitle || fields.target || fields.remote || ''
   const text = advancedLabels[kind] + (target ? ' · ' + target : '') + '\n当前工作树 ' +
     (reviewed.branch ?? '分离 HEAD') + ' · ' + (reviewed.head?.slice(0, 12) ?? '空仓库') +
     (details ? '\n\n' + details : '') + '\n\n确认执行？'
@@ -166,30 +144,6 @@ async function perform(kind: AdvancedAction, fields: {
 function integrate(kind: 'merge' | 'rebase' | 'cherry_pick' | 'revert') {
   return perform(kind, { target: source.value.trim(), options: { number: mainline.value ?? undefined } },
     'Git 会使用此版本和当前工作树执行操作。出现冲突时，可在冲突列表中解决。')
-}
-
-/** Applies a local-branch action using a reviewed snapshot and the existing Git write pipeline. */
-async function manageBranch(kind: 'branch_create' | 'branch_switch' | 'branch_rename' | 'branch_delete') {
-  const current = snapshot.value
-  const chosen = pickedBranch.value
-  if (!current || !ordinary.value || (kind !== 'branch_create' && (!chosen || chosen.remote))) return
-  const nextName = name.value.trim()
-  const target = kind === 'branch_create' ? nextName : chosen?.name
-  if (!target || (kind === 'branch_rename' && !nextName)) return
-  if (kind === 'branch_switch' && props.dirty.length) {
-    error.value = '请先处理未保存文件，再切换分支。'
-    return
-  }
-  const repository = repo.value
-  const deleting = kind === 'branch_delete'
-  if (deleting && !(await props.confirm('安全删除本地分支 ' + target + '？Git 会检查是否已合并。'))) return
-  if (repository !== repo.value) return
-  if (await props.git.run(kind, {
-    target, renamed: kind === 'branch_rename' ? nextName : undefined, confirmed: deleting,
-  }, current.stamp)) {
-    name.value = ''
-    void reload()
-  }
 }
 
 /** Continues, skips or aborts only the exact operation observed in the status. */
@@ -269,7 +223,6 @@ watch(repo, () => {
   selectedRef.value = null
   selectedTag.value = null
   remote.value = null
-  readFavorites()
   void reload()
 }, { immediate: true })
 watch(() => props.generation, () => { void reload() })
@@ -286,7 +239,7 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
       <BlLoading size="small" /><span>{{ advancedLabels[action as AdvancedAction] ?? 'Git 操作' }}进行中</span>
       <NButton v-if="dangerRemoteActions.has(action as AdvancedAction)" size="tiny" @click="git.cancel()">取消 Git 操作</NButton>
     </div>
-    <section v-if="pane === 'operations' || pane === 'merge' || pane === 'rebase' || pane === 'cherry_pick' || pane === 'revert'" class="advanced-group">
+    <section v-if="pane === 'recovery' || pane === 'merge' || pane === 'rebase' || pane === 'cherry_pick' || pane === 'revert'" class="advanced-group">
         <div v-if="activeOperation || conflicts.length" class="advanced-group">
           <strong>{{ activeOperation ? '进行中 · ' + (operationText[activeOperation] ?? activeOperation) : '冲突文件' }}</strong>
           <p class="side-note">{{ conflicts.length }} 个待解决文件</p>
@@ -301,15 +254,16 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
             <NButton size="small" :disabled="!allowed" @click="step('advanced_abort')">中止操作</NButton>
           </div>
         </div>
-        <div class="advanced-group">
-          <NSelect v-model:value="selectedRef" filterable :options="referenceOptions" placeholder="选择来源引用"
+        <div v-if="pane !== 'recovery'" class="advanced-group">
+          <strong v-if="scopeTitle">{{ scopeTitle }}</strong>
+          <NSelect v-if="!scopeTitle" v-model:value="selectedRef" filterable :options="referenceOptions" placeholder="选择来源引用"
             @update:value="value => source = value ?? ''" />
-          <NInput v-model:value="source" aria-label="操作来源" placeholder="完整提交 Hash 或选定引用" />
+          <NInput v-model:value="source" :readonly="!!scopeTitle" aria-label="操作来源" placeholder="完整提交 Hash 或选定引用" />
           <div class="actions">
-            <NButton v-if="pane === 'operations' || pane === 'merge'" size="small" :disabled="!ordinary || !source" @click="integrate('merge')">合并</NButton>
-            <NButton v-if="pane === 'operations' || pane === 'rebase'" size="small" :disabled="!ordinary || !source" @click="integrate('rebase')">变基</NButton>
-            <NButton v-if="pane === 'operations' || pane === 'cherry_pick'" size="small" :disabled="!ordinary || !source" @click="integrate('cherry_pick')">拣选提交</NButton>
-            <NButton v-if="pane === 'operations' || pane === 'revert'" size="small" :disabled="!ordinary || !source" @click="integrate('revert')">反向提交</NButton>
+            <NButton v-if="pane === 'merge'" size="small" :disabled="!ordinary || !source" @click="integrate('merge')">合并分支</NButton>
+            <NButton v-if="pane === 'rebase'" size="small" :disabled="!ordinary || !source" @click="integrate('rebase')">重新整理提交历史</NButton>
+            <NButton v-if="pane === 'cherry_pick'" size="small" :disabled="!ordinary || !source" @click="integrate('cherry_pick')">应用指定提交</NButton>
+            <NButton v-if="pane === 'revert'" size="small" :disabled="!ordinary || !source" @click="integrate('revert')">新建提交撤销该修改</NButton>
             <NInputNumber v-if="pane !== 'merge' && pane !== 'rebase'" v-model:value="mainline" :min="1" :precision="0"
               placeholder="合并提交的主线父序号" />
           </div>
@@ -317,12 +271,12 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
     </section>
     <section v-else-if="pane === 'stash'">
         <div class="advanced-group">
-          <NInput v-model:value="stashMessage" placeholder="Stash 说明" />
+          <NInput v-model:value="stashMessage" placeholder="临时保存说明" />
           <div class="actions">
             <NCheckbox v-model:checked="includeUntracked">包含未跟踪文件</NCheckbox>
-            <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_save')">保存 Stash</NButton>
+            <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_save')">暂时保存修改</NButton>
           </div>
-          <NSelect v-model:value="stashSelector" :options="stashOptions" placeholder="选择 Stash" />
+          <NSelect v-model:value="stashSelector" :options="stashOptions" placeholder="选择临时保存记录" />
           <template v-if="stash">
             <span class="side-note" :title="stash.oid">{{ stash.date }} · {{ stash.oid.slice(0, 12) }} · {{ stash.message }}</span>
             <div class="actions">
@@ -332,9 +286,9 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
             </div>
             <div class="actions">
               <NCheckbox v-model:checked="restoreIndex">恢复原暂存状态</NCheckbox>
-              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_apply')">应用 Stash</NButton>
-              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_pop')">弹出 Stash</NButton>
-              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_drop')">删除 Stash</NButton>
+              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_apply')">恢复并保留记录</NButton>
+              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_pop')">恢复后移除记录</NButton>
+              <NButton size="small" :disabled="!ordinary" @click="changeStash('stash_drop')">删除记录</NButton>
             </div>
           </template>
           <div v-if="stashCompare" class="advanced-list">
@@ -343,30 +297,6 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
             <span v-if="!stashCompare.files.length" class="side-note">该版本没有文件差异</span>
           </div>
         </div>
-    </section>
-    <section v-else-if="pane === 'refs'" class="advanced-group">
-            <strong>分支</strong>
-            <NSelect v-model:value="selectedRef" :options="referenceOptions" filterable placeholder="选择引用"
-              @update:value="value => source = value ?? ''" />
-            <NInput v-model:value="name" placeholder="新分支名称" />
-            <div class="actions">
-              <NButton size="tiny" :disabled="!ordinary || !name.trim()" @click="manageBranch('branch_create')">新建分支</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !pickedBranch || pickedBranch.remote || pickedBranch.checkedOut"
-                @click="manageBranch('branch_switch')">切换分支</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !pickedBranch || pickedBranch.remote || !name.trim()"
-                @click="manageBranch('branch_rename')">重命名分支</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !pickedBranch || pickedBranch.remote || pickedBranch.checkedOut"
-                @click="manageBranch('branch_delete')">安全删除</NButton>
-            </div>
-            <div class="actions">
-              <NButton size="tiny" :disabled="!ordinary || !name || !source"
-                @click="perform('branch_at', { target: name.trim(), options: { source: source.trim() } })">从版本创建分支</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !name || !pickedBranch?.remote"
-                @click="perform('branch_track', { target: name.trim(), options: { source: source.trim() } })">跟踪远程分支</NButton>
-              <NButton size="tiny" :disabled="!pickedBranch || pickedBranch.remote" @click="toggleFavorite">切换收藏</NButton>
-              <NButton size="tiny" :disabled="!ordinary || !pickedBranch || pickedBranch.remote || pickedBranch.checkedOut"
-                @click="pickedBranch && perform('branch_delete_force', { target: pickedBranch.name, options: { expected: pickedBranch.oid } }, '删除本地引用，可能丢失尚未合并的提交入口。')">强制删除本地分支</NButton>
-            </div>
     </section>
     <section v-else-if="pane === 'tags'" class="advanced-group">
             <NSelect v-model:value="remote" :options="remoteOptions" clearable placeholder="选择远程以推送或删除远程标签" />
@@ -409,7 +339,7 @@ onBeforeUnmount(() => { generation++; comparisonRequest++; cancelHistory('compar
             </div>
     </section>
     <div class="actions">
-      <NButton size="tiny" quaternary :loading="loading" @click="reload">刷新高级 Git</NButton>
+      <NButton size="tiny" quaternary :loading="loading" @click="reload">刷新</NButton>
     </div>
   </NModal>
 </template>

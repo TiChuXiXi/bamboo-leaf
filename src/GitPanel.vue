@@ -80,6 +80,7 @@ const fileActions = computed(() => [
 ])
 const actionName: Record<GitAction, string> = {
   ...advancedLabels,
+  branch_upstream: '关联远程分支',
   commit_selected: '提交', amend_selected: '修改上次提交', commit_selected_push: '提交并推送',
   stage: '暂存', unstage: '取消暂存', commit: '提交', amend: '修订提交', commit_push: '提交并推送',
   discard: '恢复工作区', remove_untracked: '移到回收站', branch_create: '创建分支', branch_switch: '切换分支',

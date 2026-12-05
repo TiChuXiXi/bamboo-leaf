@@ -19,6 +19,7 @@ pub struct Options {
     pub(crate) restore_index: bool,
     pub(crate) encoding: Option<String>,
     pub(crate) result: Option<String>,
+    pub(crate) track: bool,
 }
 
 #[derive(Serialize)]
@@ -107,8 +108,17 @@ pub fn overview(repo: &Repository) -> Result<Overview, String> {
             remote.push = value;
         }
     }
-    let last_fetch = repo
-        .git_dir
+    Ok(Overview {
+        stash,
+        tags,
+        remotes,
+        last_fetch: last_fetch(repo),
+    })
+}
+
+/// Returns the time of the most recent local FETCH_HEAD update. Does not contact a remote.
+pub(crate) fn last_fetch(repo: &Repository) -> Option<u64> {
+    repo.git_dir
         .join("FETCH_HEAD")
         .metadata()
         .ok()
@@ -118,13 +128,7 @@ pub fn overview(repo: &Repository) -> Result<Overview, String> {
                 .duration_since(UNIX_EPOCH)
                 .ok()
                 .map(|time| time.as_secs())
-        });
-    Ok(Overview {
-        stash,
-        tags,
-        remotes,
-        last_fetch,
-    })
+        })
 }
 
 /// Removes URL userinfo, query strings and fragments before displaying remote metadata.
@@ -303,6 +307,14 @@ pub(crate) fn mutate(
                     .as_deref()
                     .ok_or("git_history_revision")?;
                 let oid = history::resolve(repo, source, cancel)?;
+                if request
+                    .options
+                    .expected
+                    .as_deref()
+                    .is_some_and(|expected| expected != oid)
+                {
+                    return Err("git_stale_snapshot".into());
+                }
                 if kind == "branch_at" {
                     run(repo, &["branch", "--", target, &oid], cancel)?;
                 } else {
@@ -332,7 +344,7 @@ pub(crate) fn mutate(
         "branch_delete_remote" | "push_lease" => {
             return protected_remote(repo, snapshot, kind, request, cancel);
         }
-        "pull_strategy" => pull(repo, snapshot, request.options.strategy.as_deref(), cancel)?,
+        "pull_strategy" => pull(repo, snapshot, request, cancel)?,
         _ => return Err("invalid_git_action".into()),
     }
     Ok(false)
@@ -637,16 +649,9 @@ fn protected_remote(
         .as_deref()
         .filter(|oid| git::object_id(oid))
         .ok_or("git_remote_lease_required")?;
-    let tracking = format!("refs/remotes/{remote}/{target}");
-    let current = git::command(
-        &repo.root,
-        &["rev-parse", "--verify", "--end-of-options", &tracking],
-        4096,
-        None,
-        None,
-    )
-    .map_err(|_| "git_remote_lease_required")?;
-    if git::line(&current)? != expected {
+    let current =
+        git::tracking_branch(repo, remote, target).map_err(|_| "git_remote_lease_required")?;
+    if current != expected {
         return Err("git_remote_lease_required".into());
     }
     let remote_ref = format!("refs/heads/{target}");
@@ -670,21 +675,32 @@ fn protected_remote(
         ],
         cancel,
     )?;
-    Ok(true)
+    Ok(kind == "push_lease")
 }
 
 /// Pulls from the configured upstream with the explicitly selected merge/rebase/fast-forward behavior.
 fn pull(
     repo: &Repository,
     snapshot: &Status,
-    strategy: Option<&str>,
+    request: &Action,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     require_clean(snapshot)?;
     let name = snapshot.branch.as_deref().ok_or("git_detached")?;
     let (remote, target) = git::upstream(repo, name)?.ok_or("git_upstream_required")?;
+    if request
+        .remote
+        .as_ref()
+        .is_some_and(|choice| choice != &remote)
+        || request
+            .target
+            .as_ref()
+            .is_some_and(|choice| target.strip_prefix("refs/heads/") != Some(choice))
+    {
+        return Err("git_stale_snapshot".into());
+    }
     git::remote_name(repo, &remote)?;
-    let mode: &[&str] = match strategy {
+    let mode: &[&str] = match request.options.strategy.as_deref() {
         Some("configured") => &[],
         Some("merge") => &["--no-rebase", "--no-edit", "--ff"],
         Some("rebase") => &["--rebase"],

@@ -25,8 +25,17 @@ export interface Snapshot {
   limited: boolean
   writable: boolean
 }
-export interface Branch { name: string; oid: string; upstream: string | null; remote: boolean; checkedOut: boolean }
-export interface Refs { branches: Branch[]; remotes: string[] }
+export interface Branch {
+  name: string
+  oid: string
+  upstream: string | null
+  upstreamRemote: string | null
+  upstreamRef: string | null
+  symbolic: string | null
+  remote: boolean
+  checkedOut: boolean
+}
+export interface Refs { branches: Branch[]; remotes: string[]; lastFetch: number | null }
 export interface DiffSide {
   label: string
   path: string
@@ -48,7 +57,7 @@ export interface DiffViewState {
 }
 export type GitAction = 'stage' | 'unstage' | 'commit' | 'amend' | 'commit_push' | 'discard' | 'remove_untracked' |
   'commit_selected' | 'amend_selected' | 'commit_selected_push' |
-  'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push' | AdvancedAction
+  'branch_upstream' | 'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push' | AdvancedAction
 interface Action {
   kind: GitAction
   id: number
@@ -85,11 +94,12 @@ const messages: Record<string, string> = {
   git_operation_in_progress: '仓库正在进行合并、变基或其他操作。完成该操作后再继续。',
   git_conflict: '仓库存在未解决的冲突。',
   git_dirty_worktree: '工作区或暂存区有改动。请先保存并提交，或明确处理这些改动。',
-  git_detached: '当前处于分离 HEAD。请先切换到本地分支。',
-  git_choose_remote: '请明确选择 Git 远程。',
-  git_upstream_required: '当前分支未配置上游。',
+  git_detached: '当前未处于分支。请先切换到本地分支。',
+  git_choose_remote: '请选择远程仓库。',
+  git_upstream_required: '当前分支还没有关联的远程分支。',
+  git_tracking_missing: '本地没有此远程分支的信息。请先获取远程信息。',
   git_authentication_failed: 'Git 认证失败。请检查系统 Git 凭据或 SSH 授权。',
-  git_non_fast_forward: '无法快进，请先检查本地与上游分支的差异。',
+  git_non_fast_forward: '本地和远程存在不同的提交，不能直接更新或推送。请先查看待同步提交。',
   git_remote_failed: 'Git 远程操作失败。请检查网络、目标远程及系统 Git 配置。',
   git_branch_unmerged: 'Git 拒绝删除尚未合并的分支。',
   git_branch_in_use: '目标分支正在另一个工作树中使用。',

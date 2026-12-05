@@ -10,20 +10,21 @@ import type { TreeOption } from 'naive-ui'
 import { filterTree, insertTreeLeaf, treeGroup } from './git-tree'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { cancelHistory, historyError, historyRead } from './git-history'
-import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, HistoryChange, HistoryReference, RevisionDiff } from './git-history'
+import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, HistoryChange, HistoryReference, HistoryNavigation, RevisionDiff } from './git-history'
 import { createGraph, drawGraph, ROW_HEIGHT } from './history-graph'
 import type { GraphRow } from './history-graph'
 import { diagnostics } from './appearance-client'
 import type { Activity } from './appearance-client'
 
 // The details region may override the palette of its neighboring history list.
-const props = defineProps<{ repo: string; repositoryRoot?: string; branch?: string | null; opened: boolean; generation: number; paletteVersion: string; target?: FileHistoryTarget; detailsStyle?: Record<string, string> }>()
-const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; manage: [oid: string, operation?: 'cherry_pick' | 'revert' | 'tags'] }>()
+const props = defineProps<{ repo: string; repositoryRoot?: string; branch?: string | null; opened: boolean; generation: number; paletteVersion: string; target?: FileHistoryTarget; navigation?: HistoryNavigation; detailsStyle?: Record<string, string> }>()
+const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; refMenu: [reference: string, event: MouseEvent]; manage: [oid: string, operation?: 'cherry_pick' | 'revert' | 'tags'] }>()
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
 const references = shallowRef<HistoryReference[]>([])
 const pathLimited = ref(false)
 const reference = ref('all')
+const excludedRef = ref<string>()
 const writer = ref('')
 const search = ref('')
 const since = ref('')
@@ -125,13 +126,25 @@ const contextMenu = ref<{ x: number; y: number }>()
 /** Selects a real ref as a history query. Folder clicks expand without making a Git write. */
 function selectReference(keys: Array<string | number>, options: Array<TreeOption | null>) {
   if (!keys.length || options[0]?.children || typeof keys[0] !== 'string') return
+  excludedRef.value = undefined
   reference.value = keys[0]
   compactPane.value = 'log'
+}
+
+/** Gives real refs a context menu without changing either the history scope or the checkout. */
+function refNodeProps({ option }: { option: TreeOption }) {
+  const key = option.key
+  if (typeof key !== 'string' || !key.startsWith('refs/')) return {}
+  return { onContextmenu: (event: MouseEvent) => {
+    event.preventDefault()
+    emit('refMenu', key, event)
+  } }
 }
 
 /** Opens the selected ref's ancestor folders and makes the current branch visible in the tree. */
 function locateCurrent() {
   refSearch.value = ''
+  excludedRef.value = undefined
   reference.value = currentRef.value
   const parts = props.branch?.split('/').slice(0, -1) ?? []
   expandedRefs.value = [...new Set([...expandedRefs.value, 'local', ...parts.map((_, i) => 'local/' + parts.slice(0, i + 1).join('/'))])]
@@ -179,6 +192,7 @@ function clearAttributionFilter() {
   positionalHint.value = ''
   fileFilter.value = ''
   follow.value = false
+  excludedRef.value = undefined
   reference.value = 'all'
 }
 const referenceOptions = computed(() => [
@@ -264,7 +278,7 @@ async function loadPage(offset: number, replace: boolean) {
   }
   try {
     const result = await historyRead(props.repo, 'log', {
-      reference: reference.value, offset, stamp: snapshot,
+      reference: reference.value, exclude: excludedRef.value, offset, stamp: snapshot,
       author: writer.value.trim(), text: search.value.trim(), since: since.value.trim(), until: until.value.trim(),
       path: fileFilter.value.trim(), follow: follow.value && followAllowed.value,
     })
@@ -448,6 +462,7 @@ function queueDraw() {
 function applyTarget() {
   const target = props.target
   if (!target) return
+  excludedRef.value = undefined
   detailRequest++
   cancelHistory('detail', 'compare')
   if (target.oid) {
@@ -471,7 +486,27 @@ function applyTarget() {
   queueReload()
 }
 
-watch(() => [reference.value, writer.value, search.value, since.value, until.value, fileFilter.value, follow.value], queueReload)
+/** Routes a branch comparison or a two-tip range to the existing history workflow. */
+function applyNavigation() {
+  const target = props.navigation
+  if (!target) return
+  if ('reference' in target) {
+    clearFilters()
+    excludedRef.value = target.exclude
+    reference.value = target.reference
+    compactPane.value = 'log'
+    queueReload()
+  } else {
+    left.value = target.left
+    right.value = target.right
+    mergeBase.value = false
+    compareControls.value = true
+    compactPane.value = 'detail'
+    void compare()
+  }
+}
+
+watch(() => [reference.value, excludedRef.value, writer.value, search.value, since.value, until.value, fileFilter.value, follow.value], queueReload)
 watch(() => props.generation, () => {
   queueReload()
   if (activityVisible.value && props.opened) void loadActivity()
@@ -507,11 +542,13 @@ watch(() => props.repo, () => {
   references.value = []
   nextPage.value = null
   clearFilters()
+  excludedRef.value = undefined
   reference.value = 'all'
   applyTarget()
   queueReload()
 })
 watch(() => props.target?.nonce, applyTarget)
+watch(() => props.navigation?.nonce, applyNavigation)
 watch([scroll, viewport, graphRows, graphWidth, () => props.paletteVersion], queueDraw)
 onMounted(async () => {
   await nextTick()
@@ -523,7 +560,11 @@ onMounted(async () => {
   })
   if (list.value) observer.observe(list.value)
   if (props.target) applyTarget()
-  else void loadPage(0, true)
+  else if (props.navigation && 'reference' in props.navigation) applyNavigation()
+  else {
+    void loadPage(0, true)
+    if (props.navigation) applyNavigation()
+  }
 })
 onBeforeUnmount(() => {
   logRequest++
@@ -546,7 +587,8 @@ onBeforeUnmount(() => {
         <NButton size="small" quaternary :aria-pressed="activityVisible" @click="activityVisible = true">操作日志</NButton>
       </div>
       <div class="history-query">
-        <NSelect v-model:value="reference" size="small" :options="referenceOptions" filterable aria-label="历史引用" />
+        <NSelect :value="reference" size="small" :options="referenceOptions" filterable aria-label="历史引用"
+          @update:value="value => { excludedRef = undefined; reference = value }" />
         <NInput v-model:value="search" size="small" clearable placeholder="搜索提交" aria-label="搜索提交">
           <template #prefix><NIcon :component="Search" /></template>
         </NInput>
@@ -557,7 +599,7 @@ onBeforeUnmount(() => {
           @select="key => key === 'compare' ? (compareControls = !compareControls) : queueReload()">
           <NButton size="tiny" quaternary aria-label="更多历史操作">⋯</NButton>
         </NDropdown>
-        <NButton v-if="positionalHint || fileFilter" size="tiny" quaternary @click="clearAttributionFilter">返回完整历史</NButton>
+        <NButton v-if="positionalHint || fileFilter || excludedRef" size="tiny" quaternary @click="clearAttributionFilter">返回完整历史</NButton>
         <NButton size="tiny" quaternary class="history-back" @click="emit('back')">返回当前文件</NButton>
         <slot name="window-actions" />
         <NButton size="tiny" quaternary aria-label="关闭历史" @click="emit('close')"><NIcon :component="X" /></NButton>
@@ -582,6 +624,7 @@ onBeforeUnmount(() => {
       <NCheckbox v-model:checked="mergeBase" size="small">以共同祖先为左侧</NCheckbox>
       <NButton size="tiny" :disabled="!left || !right" @click="compare">比较</NButton>
     </div>
+    <div v-if="excludedRef" class="history-toolbar side-note">比较 {{ reference }} 与 {{ excludedRef }}，显示前者独有的提交</div>
     <NAlert v-if="failure" type="warning">{{ failure }}</NAlert>
     <div v-if="activityVisible" class="history-activity" aria-label="Git 操作日志">
       <NAlert v-if="activityError" type="warning">暂时无法读取操作日志。</NAlert>
@@ -605,7 +648,7 @@ onBeforeUnmount(() => {
         </div>
         <NInput v-model:value="refSearch" size="tiny" clearable placeholder="搜索分支或标签" aria-label="搜索分支或标签" />
         <NTree v-model:expanded-keys="expandedRefs" block-line expand-on-click :data="referenceTree" :pattern="refSearch.trim()"
-          :filter="filterTree" :selected-keys="[reference]" :render-label="renderReference" @update:selected-keys="selectReference" />
+          :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps" :render-label="renderReference" @update:selected-keys="selectReference" />
       </aside>
       <div class="history-list-region">
         <div class="history-labels" :style="{ '--graph-width': graphWidth + 'px' }">

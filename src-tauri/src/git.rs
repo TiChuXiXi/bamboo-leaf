@@ -82,14 +82,19 @@ pub struct Branch {
     name: String,
     oid: String,
     upstream: Option<String>,
+    upstream_remote: Option<String>,
+    upstream_ref: Option<String>,
+    symbolic: Option<String>,
     remote: bool,
     checked_out: bool,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Refs {
     branches: Vec<Branch>,
     remotes: Vec<String>,
+    last_fetch: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -185,6 +190,15 @@ pub(crate) fn command(
     let (ok, stdout, stderr) = local_tools::git(repo, args, limit, cancel, index)?;
     if ok {
         Ok(stdout)
+    } else if args.contains(&"push")
+        && String::from_utf8_lossy(&stdout).lines().any(|line| {
+            line.starts_with("!\t")
+                && (line.ends_with("[rejected] (non-fast-forward)")
+                    || line.ends_with("[rejected] (fetch first)"))
+        })
+    {
+        // Git push --porcelain places rejected ref status on stdout rather than stderr.
+        Err("git_non_fast_forward".into())
     } else if args.contains(&"push") && String::from_utf8_lossy(&stdout).contains("(stale info)") {
         Err("git_remote_lease_changed".into())
     } else if args.iter().any(|arg| {
@@ -574,7 +588,7 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
         &repo.root,
         &[
             "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(worktreepath)",
+            "--format=%(refname)%00%(objectname)%00%(upstream:short)%00%(worktreepath)%00%(symref)%00%(upstream:remotename)%00%(upstream:remoteref)",
             "refs/heads",
             "refs/remotes",
         ],
@@ -585,7 +599,16 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
     let mut branches = Vec::new();
     for line in line(&stdout)?.lines() {
         let fields: Vec<_> = line.split('\0').collect();
-        let [name, oid, upstream, path] = fields.as_slice() else {
+        let [
+            name,
+            oid,
+            upstream,
+            path,
+            symbolic,
+            upstream_remote,
+            upstream_ref,
+        ] = fields.as_slice()
+        else {
             return Err("invalid_git_refs".into());
         };
         let (name, remote) = if let Some(left) = name.strip_prefix("refs/heads/") {
@@ -602,6 +625,11 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
             name: name.into(),
             oid: (*oid).into(),
             upstream: (!upstream.is_empty()).then(|| (*upstream).into()),
+            upstream_remote: (!upstream_remote.is_empty()).then(|| (*upstream_remote).into()),
+            upstream_ref: upstream_ref
+                .starts_with("refs/heads/")
+                .then(|| (*upstream_ref).into()),
+            symbolic: (!symbolic.is_empty()).then(|| (*symbolic).into()),
             remote,
             checked_out: !path.is_empty(),
         });
@@ -610,6 +638,7 @@ pub fn refs(repo: &Repository) -> Result<Refs, String> {
     Ok(Refs {
         branches,
         remotes: line(&remotes)?.lines().map(str::to_owned).collect(),
+        last_fetch: crate::advanced_git::last_fetch(repo),
     })
 }
 
@@ -1272,29 +1301,62 @@ pub(crate) fn remote_name(repo: &Repository, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Pushes only the current branch to its configured upstream or an explicit remote's same-name branch.
+/// Pushes the current branch to the expressly selected destination or its reviewed association.
 fn push(
     repo: &Repository,
     snapshot: &Status,
-    chosen: Option<&str>,
+    request: &Action,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let name = snapshot.branch.as_deref().ok_or("git_detached")?;
     let current = upstream(repo, name)?;
-    let (remote, target, track) = match (chosen, current) {
-        (None, Some((remote, target))) => (remote, target, false),
-        (Some(chosen), Some((remote, target))) if chosen == remote => (remote, target, false),
-        (Some(chosen), _) => (chosen.to_owned(), format!("refs/heads/{name}"), true),
-        _ => return Err("git_choose_remote".into()),
+    let (remote, target, track) = if let Some(target) = request.target.as_deref() {
+        if !request.confirmed {
+            return Err("git_confirmation_required".into());
+        }
+        let remote = request.remote.as_deref().ok_or("git_choose_remote")?;
+        branch_name(repo, target)?;
+        (
+            remote.to_owned(),
+            format!("refs/heads/{target}"),
+            request.options.track,
+        )
+    } else {
+        match (request.remote.as_deref(), current) {
+            (None, Some((remote, target))) => (remote, target, false),
+            (Some(chosen), Some((remote, target))) if chosen == remote => (remote, target, false),
+            (Some(chosen), _) => (chosen.to_owned(), format!("refs/heads/{name}"), true),
+            _ => return Err("git_choose_remote".into()),
+        }
     };
     remote_name(repo, &remote)?;
     let source = format!("refs/heads/{name}:{target}");
-    let mut args = vec!["push", "--porcelain"];
+    let mut args = vec!["push", "--porcelain", "--no-recurse-submodules"];
     if track {
         args.push("--set-upstream");
     }
     args.extend(["--", &remote, &source]);
     command(&repo.root, &args, 256 * 1024, Some(cancel), None).map(|_| ())
+}
+
+/// Resolves a real non-symbolic tracking branch from an explicitly configured remote.
+pub(crate) fn tracking_branch(
+    repo: &Repository,
+    remote: &str,
+    target: &str,
+) -> Result<String, String> {
+    branch_name(repo, target)?;
+    let advertised = refs(repo)?;
+    if !advertised.remotes.iter().any(|name| name == remote) {
+        return Err("git_choose_remote".into());
+    }
+    let short = format!("{remote}/{target}");
+    advertised
+        .branches
+        .into_iter()
+        .find(|item| item.remote && item.symbolic.is_none() && item.name == short)
+        .map(|item| item.oid)
+        .ok_or_else(|| "git_tracking_missing".into())
 }
 
 /// Runs an allowed mutation after acquiring the repo lock in the IPC layer and checking fresh
@@ -1364,7 +1426,7 @@ pub fn mutate(
                 cancel,
             )?;
             if request.kind == "commit_push" && outcome.push_error.is_none() {
-                match push(repo, &snapshot, request.remote.as_deref(), cancel) {
+                match push(repo, &snapshot, request, cancel) {
                     Ok(()) => outcome.pushed = true,
                     Err(error) => outcome.push_error = Some(error),
                 }
@@ -1398,7 +1460,7 @@ pub fn mutate(
                 cancel,
             )?;
             if kind == "commit_selected_push" && outcome.push_error.is_none() {
-                match push(repo, &snapshot, request.remote.as_deref(), cancel) {
+                match push(repo, &snapshot, request, cancel) {
                     Ok(()) => outcome.pushed = true,
                     Err(error) => outcome.push_error = Some(error),
                 }
@@ -1452,6 +1514,12 @@ pub fn mutate(
         "branch_create" | "branch_switch" | "branch_delete" | "branch_rename" => {
             let target = request.target.as_deref().ok_or("git_invalid_branch")?;
             branch_name(repo, target)?;
+            if let Some(expected) = request.options.expected.as_deref() {
+                let full_ref = format!("refs/heads/{target}");
+                if crate::history::resolve(repo, &full_ref, cancel).as_deref() != Ok(expected) {
+                    return Err("git_stale_snapshot".into());
+                }
+            }
             let mut args = match request.kind.as_str() {
                 "branch_create" => vec!["branch", "--", target],
                 "branch_switch" if clean => vec![
@@ -1472,6 +1540,26 @@ pub fn mutate(
             };
             args.splice(0..0, ["-c", "core.fsmonitor=false"]);
             command(&repo.root, &args, 256 * 1024, Some(cancel), None)?;
+        }
+        "branch_upstream" => {
+            if !request.confirmed {
+                return Err("git_confirmation_required".into());
+            }
+            let local = snapshot.branch.as_deref().ok_or("git_detached")?;
+            let remote = request.remote.as_deref().ok_or("git_choose_remote")?;
+            let target = request.target.as_deref().ok_or("git_invalid_branch")?;
+            let oid = tracking_branch(repo, remote, target)?;
+            if request.options.expected.as_deref() != Some(oid.as_str()) {
+                return Err("git_stale_snapshot".into());
+            }
+            let option = format!("--set-upstream-to=refs/remotes/{remote}/{target}");
+            command(
+                &repo.root,
+                &["branch", &option, "--", local],
+                256 * 1024,
+                Some(cancel),
+                None,
+            )?;
         }
         "fetch" => {
             let name = request.remote.as_deref().ok_or("git_choose_remote")?;
@@ -1510,7 +1598,7 @@ pub fn mutate(
             )?;
         }
         "push" => {
-            push(repo, &snapshot, request.remote.as_deref(), cancel)?;
+            push(repo, &snapshot, request, cancel)?;
             outcome.pushed = true;
         }
         "hunk" => crate::git_resolution::apply_hunk(repo, &snapshot, &index, request)?,

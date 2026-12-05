@@ -231,6 +231,113 @@ async function verifyCommit(page, data) {
   await click(page, '确认')
 }
 
+/** Chooses a reference from the actual branch picker and executes the explicit switch action. */
+async function switchBranch(page, query, label) {
+  await select(page, 'button[aria-label="选择分支"]')
+  await input(page, 'input[placeholder="搜索本地或远程分支"]', query)
+  await click(page, label, '.branch-picker .n-tree-node-content__text')
+  await click(page, '切换到此分支', '.branch-picker-actions button')
+}
+
+/** Verifies real checkout, explicit targets, tracking, divergence and a rejected push. */
+async function verifySync(page, data) {
+  const { local, remote, peer } = data
+  await git(local, 'add', '--', 'notes.txt', 'scratch.txt')
+  await git(local, 'commit', '-qm', 'Local publication')
+  await until('local update observed', () => page.evaluate('document.querySelector(".toolbar-sync")?.innerText.includes("↑1")'))
+  await select(page, 'button[aria-label="选择分支"]')
+  await input(page, 'input[placeholder="搜索本地或远程分支"]', 'feature/editor')
+  await click(page, 'feature/editor', '.branch-picker .n-tree-node-content__text')
+  await capture(page, 'branch-selector')
+  await click(page, '切换到此分支', '.branch-picker-actions button')
+  await until('real feature checkout', async () => await git(local, 'branch', '--show-current') === 'feature/editor')
+  await until('feature toolbar', () => page.evaluate('document.querySelector(".toolbar-branch")?.innerText.includes("feature/editor")'))
+  await switchBranch(page, 'main', 'main')
+  await until('real main checkout', async () => await git(local, 'branch', '--show-current') === 'main')
+
+  await select(page, 'button[aria-label="同步"]')
+  await until('dedicated synchronization menu', () => page.evaluate('document.body.innerText.includes("查看待同步提交")'))
+  await capture(page, 'sync-menu')
+  await click(page, '推送提交', '.n-dropdown-option-body__label')
+  await click(page, '推送提交', '.git-task-actions button')
+  await waitText(page, 'main → origin/main')
+  await click(page, '确认')
+  await waitText(page, '推送成功')
+  const published = await git(local, 'rev-parse', 'HEAD')
+  assert.equal(await git(remote, 'rev-parse', 'refs/heads/main'), published)
+  await click(page, '关闭', '.git-task-actions button')
+
+  await git(peer, 'config', 'user.name', 'Git UX Peer')
+  await git(peer, 'config', 'user.email', 'git-ux-peer@example.invalid')
+  await git(peer, 'config', 'commit.gpgsign', 'false')
+  await git(peer, 'pull', '-q', '--ff-only')
+  await writeFile(join(peer, 'peer.txt'), 'fetched changes\n')
+  await git(peer, 'add', 'peer.txt')
+  await git(peer, 'commit', '-qm', 'Peer update')
+  await git(peer, 'push', '-q')
+  const peerTip = await git(peer, 'rev-parse', 'HEAD')
+  await clickMenu(page, 'button[aria-label="同步"]', '获取远程信息')
+  await click(page, '获取远程信息', '.git-task-actions button')
+  await until('tracking updated by fetch', async () => await git(local, 'rev-parse', 'origin/main') === peerTip)
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), published)
+  await click(page, '关闭', '.git-task-actions button')
+  await clickMenu(page, 'button[aria-label="同步"]', '拉取更新')
+  await click(page, '拉取更新', '.git-task-actions button')
+  await waitText(page, 'origin/main → main')
+  await click(page, '确认')
+  await until('fast-forward reached peer tip', async () => await git(local, 'rev-parse', 'HEAD') === peerTip)
+  await click(page, '关闭', '.git-task-actions button')
+
+  await git(local, 'branch', '--no-track', 'associate-me')
+  await until('new local branch observed', () => page.evaluate('document.querySelector(".toolbar-branch")?.innerText.includes("main")'))
+  await switchBranch(page, 'associate-me', 'associate-me')
+  await until('new branch checkout', async () => await git(local, 'branch', '--show-current') === 'associate-me')
+  await clickMenu(page, 'button[aria-label="同步"]', '拉取更新')
+  await waitText(page, '当前分支还没有关联的远程分支')
+  await select(page, '.git-task-dialog [aria-label="同步远程分支"] .n-base-selection')
+  await click(page, 'main', '.n-base-select-option')
+  await click(page, '关联此分支', '.git-task-actions button')
+  await waitText(page, 'origin/main → associate-me')
+  await click(page, '确认')
+  await until('real upstream association', async () => await git(local, 'rev-parse', '--abbrev-ref', '@{upstream}') === 'origin/main')
+  await click(page, '关闭', '.git-task-actions button')
+  await switchBranch(page, 'main', 'main')
+  await until('main restored', async () => await git(local, 'branch', '--show-current') === 'main')
+
+  await writeFile(join(local, 'local-divergence.txt'), 'local divergence\n')
+  await git(local, 'add', 'local-divergence.txt')
+  await git(local, 'commit', '-qm', 'Local divergence')
+  const localTip = await git(local, 'rev-parse', 'HEAD')
+  await writeFile(join(peer, 'peer-divergence.txt'), 'remote divergence\n')
+  await git(peer, 'add', 'peer-divergence.txt')
+  await git(peer, 'commit', '-qm', 'Remote divergence')
+  await git(peer, 'push', '-q')
+  const remoteTip = await git(peer, 'rev-parse', 'HEAD')
+  await clickMenu(page, 'button[aria-label="同步"]', '拉取更新')
+  await click(page, '拉取更新', '.git-task-actions button')
+  await click(page, '确认')
+  await waitText(page, '本地和远程存在不同的提交')
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), localTip)
+  await click(page, '查看待推送提交', '.git-task-dialog button')
+  await until('outgoing range equals Git CLI', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify([localTip]))
+  await clickMenu(page, 'button[aria-label="同步"]', '推送提交')
+  await click(page, '推送提交', '.git-task-actions button')
+  await click(page, '确认')
+  await waitText(page, '本地和远程存在不同的提交')
+  assert.equal(await git(remote, 'rev-parse', 'refs/heads/main'), remoteTip)
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), localTip)
+  await click(page, '关闭', '.git-task-actions button')
+  await select(page, 'button[aria-label="Git 菜单"]')
+  await waitText(page, '临时保存修改与记录')
+  assert.equal(await page.evaluate('document.body.innerText.includes("高级 Git")'), false)
+  await capture(page, 'git-menu')
+  await click(page, '版本历史', '.n-dropdown-option-body__label')
+  await writeFile(join(output, 'sync-cli.txt'), [
+    await git(local, 'branch', '-vv'), await git(local, 'rev-list', '--left-right', 'main...origin/main'),
+    'Verified remote tip: ' + remoteTip, 'Verified local tip: ' + localTip,
+  ].join('\n\n') + '\n')
+}
+
 /** Records the unmodified release controls for comparison with the redesigned workbench. */
 async function baseline(page) {
   await select(page, 'button[aria-label="筛选"]')
@@ -258,6 +365,14 @@ async function main() {
     try { await verifyCommit(page, data) }
     catch (error) {
       await capture(page, 'commit-failure')
+      console.error(await page.evaluate('document.body.innerText.slice(0, 2200)'))
+      throw error
+    }
+  }
+  if (['g3', 'g4'].includes(phase)) {
+    try { await verifySync(page, data) }
+    catch (error) {
+      await capture(page, 'sync-failure')
       console.error(await page.evaluate('document.body.innerText.slice(0, 2200)'))
       throw error
     }

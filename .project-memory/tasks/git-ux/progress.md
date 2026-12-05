@@ -4,3 +4,4 @@
 - G1 从现有有界日志、虚拟列表、Canvas 和布局恢复入口接续。详见 [验收报告](../../../docs/acceptance/GIT_UX.md)。
 - G1 Windows release、全仓库图、分支浏览与日期/作者/路径/消息组合查询通过。实现入口为 [历史](../../../src/GitHistory.vue)与 [Git 查询](../../../src-tauri/src/history.rs)。G2 接续。
 - G2 真实桌面已复测普通勾选、磁盘版本过期、未保存提示、未选新增、混合暂存和专业 Index 提交。候选树预览沿窗口级 Tauri ACL 接入。G3 接续。
+- G3 分支选择器与同步专用窗口通过 Windows 实测。确认 `push --porcelain` 的拒绝原因来自 stdout，分类后可明确提示分叉。G4 接续。

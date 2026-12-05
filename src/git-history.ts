@@ -21,6 +21,7 @@ export interface HistoryPage {
 }
 export interface HistoryFilter {
   reference: string
+  exclude?: string
   offset: number
   stamp: string | null
   author: string
@@ -47,6 +48,9 @@ export interface Attribution {
   lines: Record<number, BlameLine | undefined>
   total: number
 }
+export type HistoryNavigation = { nonce: number } & (
+  { reference: string; exclude?: string } | { left: string; right: string }
+)
 export interface FileHistoryTarget { path: string; oid?: string; nonce: number }
 
 type Requests = {
