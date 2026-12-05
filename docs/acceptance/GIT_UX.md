@@ -83,3 +83,22 @@
 - [远程仓库设置](../../runtime/artifacts/git-ux/g5/remote-settings.png) · [多地址与凭据遮盖](../../runtime/artifacts/git-ux/g5/remote-multiple-urls.png)
 
 复杂暂存及可能修改候选树的提交钩子通过专业暂存模式继续处理。多地址和独立推送地址可在远程配置中查看，编辑时保留原配置。命令语义依据 [Git log](https://git-scm.com/docs/git-log)、[Git commit](https://git-scm.com/docs/git-commit)、[Git pull](https://git-scm.com/docs/git-pull)和 [Git remote](https://git-scm.com/docs/git-remote)。
+
+## 2026-12-05 滚轮与历史图复验
+
+项目文件树和顶栏分支列表由虚拟列表组件直接写入整段滚轮位移。历史列表的旧处理每次输入都重启浏览器平滑滚动，快速输入可能只保留已走过的距离。现在列表在捕获阶段接管纵向滚轮，下一动画帧出发，连续输入累加目标，反向输入以当时可见位置为基准。提交图与列表共用滚动层，移过整行时按需重绘。
+
+Windows release、1500×900 WebView2、460 个跟踪文件、100 个变更、192 条提交及 101 个本地分支。测试通过 WebView2 输入协议发送可信滚轮事件。单次输入 120 CSS px，快速输入四次合计 300 CSS px。
+
+| 滚动区域 | 首次移动，旧 → 新（ms） | 单次可见位置数，旧 → 新 | 连续滚轮最终位移，旧 → 新（px） |
+| --- | --- | --- | --- |
+| 项目文件树 | 6 → 18 | 1 → 8 | 300 → 300 |
+| 顶栏分支列表 | 5 → 19 | 1 → 8 | 300 → 300 |
+| Git 变更文件 | 32 → 15 | 12 → 8 | 110 → 300 |
+| 历史分支树 | 34 → 17 | 12 → 8 | 108 → 300 |
+| 历史提交列表 | 47 → 24 | 12 → 8 | 87 → 300 |
+| 提交详情文件 | 33 → 16 | 12 → 8 | 138 → 300 |
+
+六处列表都完整走完了连续滚轮输入。项目文件树、顶栏分支列表、变更列表、历史分支树和提交列表也验证了滑动途中反向。提交图与行的位置对齐，系统启用减少动态效果时直接滚动。M3 的 20,050 条提交回归通过，深页保持 10 个提交行 DOM，重命名历史、归因、真实三父提交和分页继续通过。类型与格式检查、6 项前端和 11 项 Rust 测试通过。
+
+[前后采样](../../runtime/artifacts/wheel-scroll/measurements.json) · [桌面回归日志](../../runtime/artifacts/wheel-scroll/desktop.txt) · [滚轮测试](../../scripts/test-wheel-desktop.mjs) · [Windows 修复版](../../runtime/wheel-target/release/BambooLeaf-Scroll.exe)

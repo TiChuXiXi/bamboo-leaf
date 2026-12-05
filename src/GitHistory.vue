@@ -275,7 +275,7 @@ let logRequest = 0
 let detailRequest = 0
 let queryTimer: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | undefined
-let frame = 0
+let palette: string[] = []
 let graph = createGraph()
 
 /** Reads a native page and updates only the current view. Keeps a bounded segment of 8,192 rows. */
@@ -459,17 +459,16 @@ function scrolled() {
   if (scroll.value + viewport.value + ROW_HEIGHT * 8 >= rows.value.length * ROW_HEIGHT) loadNext()
 }
 
-/** Redraws the current viewport at the next animation frame using the app's semantic colors. */
-function queueDraw() {
-  cancelAnimationFrame(frame)
-  frame = requestAnimationFrame(() => {
-    if (!canvas.value) return
-    const page = getComputedStyle(canvas.value)
-    const palette = ['--accent', '--warning', '--text', '--success', '--muted']
-      .map(token => page.getPropertyValue(token).trim()).filter(Boolean)
-    drawGraph(canvas.value, graphRows.value.slice(visibleStart.value, visibleEnd.value),
-      graphWidth.value, viewport.value, scroll.value - visibleStart.value * ROW_HEIGHT, palette)
-  })
+/** Paints the overscanned rows into their own scrolling layer. Palette reads happen on theme changes. */
+function paintGraph() {
+  if (!canvas.value) return
+  if (!palette.length) {
+    const style = getComputedStyle(canvas.value)
+    palette = ['--accent', '--warning', '--text', '--success', '--muted']
+      .map(token => style.getPropertyValue(token).trim()).filter(Boolean)
+  }
+  drawGraph(canvas.value, graphRows.value.slice(visibleStart.value, visibleEnd.value),
+    graphWidth.value, visible.value.length * ROW_HEIGHT, palette)
 }
 
 /** Applies a file-history or Blame jump target, keeping the complete object ID selected. */
@@ -564,14 +563,14 @@ watch(() => props.repo, () => {
 })
 watch(() => props.target?.nonce, applyTarget)
 watch(() => props.navigation?.nonce, applyNavigation)
-watch([scroll, viewport, graphRows, graphWidth, () => props.paletteVersion], queueDraw)
+watch(() => props.paletteVersion, () => { palette = [] }, { flush: 'sync' })
+watch([canvas, visibleStart, visibleEnd, graphRows, graphWidth, viewport, () => props.paletteVersion], paintGraph, { flush: 'post' })
 onMounted(async () => {
   await nextTick()
   observer = new ResizeObserver(() => {
     if (!list.value) return
     viewport.value = list.value.clientHeight
     graphWidth.value = Math.max(65, Math.min(104, Math.floor(list.value.clientWidth * 0.20)))
-    queueDraw()
   })
   if (list.value) observer.observe(list.value)
   if (props.target) applyTarget()
@@ -587,7 +586,6 @@ onBeforeUnmount(() => {
   activityRequest++
   if (queryTimer) clearTimeout(queryTimer)
   observer?.disconnect()
-  cancelAnimationFrame(frame)
   cancelHistory('log', 'detail', 'compare')
 })
 </script>
@@ -694,6 +692,9 @@ onBeforeUnmount(() => {
                     {{ row.oid }}
                   </NTooltip>
                 </div>
+                <!-- The graph and rows share a scroll layer, so they move together between paints. -->
+                <canvas ref="canvas" class="history-canvas"
+                  :style="{ width: graphWidth + 'px', height: visible.length * ROW_HEIGHT + 'px' }" aria-hidden="true" />
               </div>
             </div>
             <div v-else-if="loading" class="history-skeleton" role="status" aria-label="正在读取提交">
@@ -702,7 +703,6 @@ onBeforeUnmount(() => {
             </div>
             <div v-else class="notice">没有符合条件的提交</div>
           </div>
-          <canvas ref="canvas" class="history-canvas" :style="{ width: graphWidth + 'px', height: viewport + 'px' }" aria-hidden="true" />
         </div>
         <div class="history-toolbar history-footer">
           <span>{{ rows.length ? (pageStart + 1) + '–' + (pageStart + rows.length) : '0' }}</span>

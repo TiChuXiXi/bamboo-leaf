@@ -55,18 +55,21 @@ export function createGraph() {
 /** Paints only visible graph rows at device resolution; the caller owns canvas and semantic colors. */
 export function drawGraph(
   canvas: HTMLCanvasElement, rows: readonly GraphRow[], width: number, height: number,
-  offset: number, palette: string[],
+  palette: string[],
 ) {
   const ratio = window.devicePixelRatio || 1
-  canvas.width = Math.round(width * ratio)
-  canvas.height = Math.round(height * ratio)
+  const pixelsWide = Math.round(width * ratio)
+  const pixelsHigh = Math.round(height * ratio)
+  if (canvas.width !== pixelsWide) canvas.width = pixelsWide
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh
   const context = canvas.getContext('2d')
   if (!context || !palette.length) return
-  context.scale(ratio, ratio)
+  context.setTransform(ratio, 0, 0, ratio, 0, 0)
+  context.clearRect(0, 0, width, height)
   context.lineWidth = 1.5
   const visible = Math.min(GRAPH_LANES, Math.max(1, Math.floor(width / pitch)))
   for (const [index, row] of rows.entries()) {
-    const y = index * ROW_HEIGHT - offset
+    const y = index * ROW_HEIGHT
     const center = y + ROW_HEIGHT / 2
     for (const edge of row.edges) {
       if (edge.from >= visible && edge.to >= visible) continue

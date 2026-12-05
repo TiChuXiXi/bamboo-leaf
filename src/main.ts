@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 import App from './App.vue'
 import './styles.css'
+import { installListWheel } from './list-wheel'
 
 // Cancel the WebView's fallback menu, including on teleported controls. The event still reaches application handlers.
 window.addEventListener('contextmenu', (event) => event.preventDefault())
@@ -76,5 +77,6 @@ function smoothWheel(event: WheelEvent): void {
   }
 }
 
+installListWheel()
 window.addEventListener('wheel', smoothWheel, { passive: false })
 createApp(App).use(createPinia()).mount('#app')
