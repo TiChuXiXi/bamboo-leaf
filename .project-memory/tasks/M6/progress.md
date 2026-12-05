@@ -93,3 +93,11 @@ Windows release 复测设置实时预览、取色器和文件树的拖动，均�
 ## 2026-12-05 折叠箭头旋转
 
 箭头从字体字符改为同心旋转的等宽等高图形。标准 Windows release 记录了双向 160 ms 过渡的中间角度，减少动态效果与折叠列边缘点击通过。 [验收记录](../../../docs/acceptance/UI_REDESIGN.md#2026-12-05-折叠箭头旋转)
+
+## 2026-12-05 0.2.3 预发行
+
+0.2.3 汇入 Git 工作流专项改造、工作台滚动和自动保存、Diff 定位、代码地图、行尾提交记录、主题范围及折叠图标的更新。沿用 Windows 10/11 x64 NSIS 和历史安装登记。
+
+标准构建目录生成 7,590,886 字节的安装包。7-Zip 完整性检查通过，包内主程序为 BambooLeaf 0.2.3，除 Tauri 打包写入的 NSIS 标识外与标准 release 主程序逐字节一致。类型检查、7 项前端与 11 项 Rust 测试以及 Git G5、行内提交、主题范围和折叠动画的 Windows 回归通过。G5 首次在业务断言结束后的窗口退出等待超时，独立复跑通过。此轮未重新执行实际安装、原位升级和卸载，安装包未签名。
+
+安装包 SHA-256 为 `EB44C1AAB2EADFED685E528A08AEFA4F1D13FEB65D93AFEB3B2F6E78D815573D`。 [GitHub 预发行](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.3)

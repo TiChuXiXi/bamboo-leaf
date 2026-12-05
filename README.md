@@ -1,6 +1,6 @@
 # BambooLeaf（BL）
 
-面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.2 是 Windows 10/11 x64 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.2) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
+面向 Windows 10/11 的本地代码与 Git 工作台。M6 的 0.2.3 是 Windows 10/11 x64 安装候选版。[预发行版下载](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.3) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md) · [M6 验收](docs/acceptance/M6.md) · [设计基线](docs/design/CODE_WORKSPACE_DESIGN.md)
 
 ## 搭建开发环境
 
@@ -41,7 +41,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 
 开发版可执行文件为 `runtime/cargo-target/release/BambooLeaf.exe`。NSIS 打包沿用现有安装登记，供旧版升级使用。M0 资源基线写入 `runtime/m0-baseline.json`。将目录路径传给 release 可执行文件可直接打开项目。M1 支持懒加载文件树、多标签与分屏、按原编码保存、ripgrep 搜索和外部编辑冲突处理。最近项目、主题和布局存于 Windows 应用数据目录。[M0 依赖与 IPC 决定](docs/adr/0001-m0-foundation.md)
 
-从左侧工具轨切换项目、变更、搜索和历史。Ctrl+P 打开文件名查找，Ctrl+Shift+F 打开项目全文搜索。版本历史支持拖动、收起、最大化和横跨工作区。打开已跟踪文本后，行尾归因可定位到提交，编辑器更多菜单可打开文件历史和逐行归因。
+从左侧工具轨切换项目、变更、搜索和历史。Ctrl+P 打开文件名查找，Ctrl+Shift+F 打开项目全文搜索。版本历史支持拖动、收起、最大化和横跨工作区。打开已跟踪文本后，按住 Alt 点击行尾提交记录可定位到提交。编辑器更多菜单可打开文件历史和各行提交记录。
 
 在「变更」中勾选文件、双击查看差异，再提交或提交并推送。Ctrl+K 打开提交区。「更多变更操作」可打开暂存区模式和变更审阅。顶栏分支按钮用于选择分支，「同步」用于获取、拉取和推送，Git 菜单提供版本标签、临时保存、冲突恢复及远程仓库设置。「查看 Git 差异块」可暂存或移出单个差异块。
 
