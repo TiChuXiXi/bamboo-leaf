@@ -55,6 +55,7 @@ const filePreview = shallowRef<{ path: string; kind: 'image' | 'markdown' }>()
 const previewGeneration = ref(0)
 const gitVisible = ref(false)
 const gitPanelOpened = ref(false)
+const professionalCommit = ref(false)
 const reviewOpened = ref(false)
 const searchOpened = ref(false)
 const diffTarget = ref<DiffTarget>()
@@ -300,7 +301,7 @@ const scheme = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(scheme.matches)
 const bookmarks = ref<string[]>([])
 const recentFiles = ref<string[]>([])
-const sideSize = ref<number | string>('320px')
+const sideSize = ref<number | string>('350px')
 const sidebarHidden = ref(false)
 const integratedFrame = ref(false)
 const viewportWidth = ref(window.innerWidth)
@@ -784,6 +785,13 @@ async function showFileHistory(path?: string, oid?: string, original?: string | 
   historyVisible.value = true
 }
 
+/** Opens read-only history for the selected changed path in the active repository. */
+function showChangeHistory(path: string) {
+  if (gitRepo.value === null) return
+  historyTarget.value = { path, nonce: ++historyNonce }
+  historyVisible.value = true
+}
+
 /** Opens advanced Git for this repository with an optional previously selected commit. */
 function openAdvanced(source?: string, pane: AdvancedPane = 'operations') {
   if (gitRepo.value === null) return
@@ -1115,7 +1123,7 @@ function persist(propagateFailure = false) {
     sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
     gitRepo: gitRepo.value, themeId: themeId.value, bookmarks: bookmarks.value, recentFiles: recentFiles.value,
     historyOpen: historyVisible.value, historyRatio: historyRatio.value, historyFullWidth: historyFullWidth.value,
-    historyFiltersShown: historyFiltersShown.value,
+    historyFiltersShown: historyFiltersShown.value, professionalCommit: professionalCommit.value,
     tabs: tabs.value.map(tab => ({
       path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
     })), expanded: expanded.value.slice(0, 128),
@@ -1155,6 +1163,7 @@ async function initialize() {
     historyRatio.value = layout.historyRatio ?? 0.40
     historyFullWidth.value = layout.historyFullWidth ?? true
     historyFiltersShown.value = layout.historyFiltersShown ?? false
+    professionalCommit.value = layout.professionalCommit ?? false
     historyVisible.value = layout.historyOpen ?? false
     for (const path of layout.expanded) {
       try { await tree.load(path); expanded.value.push(path) } catch { /* Stale folder. */ }
@@ -1218,6 +1227,10 @@ function keyboard(event: KeyboardEvent) {
   else if (key === 'r' && event.shiftKey && behavior.value.reviewShortcut && gitRepo.value !== null) {
     event.preventDefault()
     toggleReview()
+  } else if (key === 'k' && !event.shiftKey && gitRepo.value !== null && !settingsOpen.value && !confirmDialog.value) {
+    event.preventDefault()
+    if (!gitVisible.value || !sidebarShown.value) switchTool('changes')
+    void nextTick(() => document.querySelector<HTMLInputElement>('[aria-label="提交说明"] input, input[aria-label="提交说明"]')?.focus())
   } else if (key === 'p' && ws.snapshot && !settingsOpen.value && !confirmDialog.value) {
     event.preventDefault()
     quickSearchOpen.value = true
@@ -1256,7 +1269,7 @@ watch(historyVisible, value => {
 watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
 watch(() => gitSnapshot.value?.stamp, () => { if (reviewVisible.value) reviewGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
-  themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value, historyFiltersShown.value,
+  themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value, historyFiltersShown.value, professionalCommit.value,
   bookmarks.value.join('\0'), recentFiles.value.join('\0'),
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
@@ -1390,8 +1403,8 @@ onBeforeUnmount(() => {
             <SearchPanel v-if="searchOpened" v-show="sidebarShown && search && !reviewVisible" :opened="sidebarShown && search && !reviewVisible"
               :style="regions.files" :directory="searchScope"
               :default-glob="behavior.searchGlob" @result="showHit" />
-            <GitPanel v-if="gitPanelOpened" v-show="sidebarShown && gitVisible && !reviewVisible && !search" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
-              :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" />
+            <GitPanel v-if="gitPanelOpened" v-model:professional="professionalCommit" v-show="sidebarShown && gitVisible && !reviewVisible && !search" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
+              :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" @history="showChangeHistory" @review="toggleReview" />
             <aside v-show="sidebarShown && !reviewVisible && !search && !gitVisible" class="files" :style="regions.files" aria-label="项目文件">
               <div class="file-controls panel-heading">
                 <h2>项目文件</h2>

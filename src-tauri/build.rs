@@ -30,6 +30,8 @@ fn main() {
             "git_snapshot",
             "git_refs",
             "git_diff",
+            // Only the window-scoped Git service can prepare a candidate tree.
+            "git_selection_preview",
             "git_advanced_read",
             "git_history",
             "git_history_cancel",

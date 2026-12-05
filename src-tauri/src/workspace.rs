@@ -820,6 +820,21 @@ pub async fn git_diff(
     .await
 }
 
+/// Previews the exact selected Git tree in this window's worktree without publishing to its index.
+#[tauri::command]
+pub async fn git_selection_preview(
+    window: WebviewWindow,
+    app: AppHandle,
+    repo: String,
+    stamp: String,
+    paths: Vec<String>,
+) -> Result<String, String> {
+    git_task(window, app, repo, move |repository| {
+        git::preview_selection(repository, &stamp, &paths)
+    })
+    .await
+}
+
 /// Reads advanced repository data with the existing window scope and shared Git task budget.
 #[tauri::command]
 pub async fn git_advanced_read(

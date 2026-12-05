@@ -14,7 +14,7 @@
 
 | 任务与上下文 | 进度 | 模块、业务别名与依赖 | 当前状态 |
 | --- | --- | --- | --- |
-| [Git 专项交互重构](git-ux/context.md) | [G0～G5 进度](git-ux/progress.md) | LOG、CHG、REF、ADV、UI；GUX-01～GUX-16 | G0～G1 通过，G2 接续 |
+| [Git 专项交互重构](git-ux/context.md) | [G0～G5 进度](git-ux/progress.md) | LOG、CHG、REF、ADV、UI；GUX-01～GUX-16 | G0～G2 通过，G3 接续 |
 | [项目记忆初始化](project-memory-init/context.md) | [实际进度与检查](project-memory-init/progress.md) | Project Agent v3.5、设计索引、项目规范、Git 初始化；不是软件阶段 | 已完成（2026-12-03） |
 | [M0 工程基础与技术集成](M0/context.md) | [M0 进度](M0/progress.md) | Windows 运行链、IPC、WS/GIT/ENC/THEME 骨架、性能采集；无前序软件阶段 | 已完成（2026-12-03） |
 | [M1 基础工作台与轻量编辑器](M1/context.md) | [M1 进度](M1/progress.md) | WS、FS、ED、ENC、SRCH、WATCH、THEME；依赖 M0 | 已完成（2026-12-03） |

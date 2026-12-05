@@ -36,6 +36,7 @@ permissions = [
   "allow-git-snapshot",
   "allow-git-refs",
   "allow-git-diff",
+  "allow-git-selection-preview",
   "allow-git-advanced-read",
   "allow-git-history",
   "allow-git-history-cancel",

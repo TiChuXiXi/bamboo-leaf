@@ -47,6 +47,7 @@ export interface DiffViewState {
   horizontal: number[]
 }
 export type GitAction = 'stage' | 'unstage' | 'commit' | 'amend' | 'commit_push' | 'discard' | 'remove_untracked' |
+  'commit_selected' | 'amend_selected' | 'commit_selected_push' |
   'branch_create' | 'branch_switch' | 'branch_delete' | 'branch_rename' | 'fetch' | 'pull' | 'push' | AdvancedAction
 interface Action {
   kind: GitAction
@@ -71,6 +72,10 @@ const messages: Record<string, string> = {
   git_stale_snapshot: 'Git 状态已变化。刷新并复核后再执行。',
   git_working_version_changed: '磁盘文件已变化。请重开 Diff 并复核。',
   git_confirm_entire_index: '实际暂存清单与确认清单不一致。工作区和原暂存内容已保留。',
+  git_selection_index: '有未勾选的暂存文件，或同一文件有两份改动。请用暂存区模式核对并提交。',
+  git_selection_changed: '所选文件的实际提交内容已变化。请重新查看差异，再提交。',
+  git_selection_hooks: '此仓库的提交钩子可以修改提交内容。请用暂存区模式提交，保留仓库的检查。',
+  git_select_changes: '请选中 1 到 128 个变更文件。',
   git_no_staged_changes: '暂存区中没有可提交的变更。',
   git_message_required: '请输入有效的提交消息。',
   git_identity_required: 'Git 缺少提交者身份信息。',
@@ -133,6 +138,7 @@ export function useGitWorkspace() {
   const notice = ref('')
   const action = ref<GitAction | null>(null)
   const loading = ref(false)
+  const lastCommitted = ref<string | null>(null)
   const chosen = computed(() => repos.value.find(item => item.id === repo.value))
   let scope = 0
   let epoch = 0
@@ -227,6 +233,11 @@ export function useGitWorkspace() {
     return invoke<Comparison>('git_diff', { repo: repo.value, ...target, encoding })
   }
 
+  /** Returns the candidate tree for these paths in the active repository and reviewed snapshot. */
+  function previewSelection(paths: string[], stamp: string) {
+    return invoke<string>('git_selection_preview', { repo: repo.value, paths, stamp })
+  }
+
   /** Runs a native Git operation against the last reviewed snapshot and refreshes its outcome. */
   async function run(kind: GitAction, options: Omit<Partial<Action>, 'kind' | 'id' | 'stamp'> = {},
     approvedStamp?: string) {
@@ -241,8 +252,10 @@ export function useGitWorkspace() {
     activeId = id
     action.value = kind
     notice.value = ''
+    lastCommitted.value = null
     try {
       const result = await invoke<Outcome>('git_action', { repo: selected, request: { ...options, kind, stamp, id } })
+      lastCommitted.value = result.committed
       notice.value = result.committed
         ? '已提交 ' + result.committed.slice(0, 12) + (result.pushError ? ' · ' + gitError(result.pushError)
           : result.pushed ? ' · 推送成功' : '')
@@ -270,7 +283,7 @@ export function useGitWorkspace() {
     cancel()
   })
   return { repos, repo, snapshot, refs, ignored, error, notice, action, loading, chosen, discover, select,
-    refresh, schedule, comparison, run, cancel }
+    refresh, schedule, comparison, previewSelection, lastCommitted, run, cancel }
 }
 
 export type GitWorkspace = ReturnType<typeof useGitWorkspace>

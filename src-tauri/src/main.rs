@@ -72,6 +72,7 @@ fn main() {
             git_snapshot,
             git_refs,
             git_diff,
+            git_selection_preview,
             git_advanced_read,
             git_history,
             git_history_cancel,

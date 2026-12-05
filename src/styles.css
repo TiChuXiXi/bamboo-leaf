@@ -954,3 +954,11 @@ button { font: inherit; }
   .history-row { grid-template-columns: var(--history-time) var(--graph-width) minmax(0, 1fr) 64px; }
   .history-row > :nth-child(4) { display: none; }
 }
+
+/* Fit the ordinary change list and fixed submission controls into the desktop sidebar. */
+.git-panel .git-group h3 { display: flex; align-items: center; gap: 5px; }
+.git-panel .git-group h3 > button { flex: 1; }
+.git-panel .git-row { min-height: 26px; }
+.git-panel .git-row .git-file { height: 26px; }
+.git-panel .git-row .git-file-path { white-space: nowrap; max-width: 100%; }
+.git-panel .git-mutations .git-refs { margin: 0; padding-block: 2px; }

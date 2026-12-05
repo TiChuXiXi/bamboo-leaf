@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { click, clickMenu, close, cleanup, launch, runtime, until, waitText } from './desktop-harness.mjs'
+import { click, clickMenu, close, cleanup, edit, launch, runtime, until, waitText } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const phase = process.argv[2] ?? 'g0'
@@ -152,9 +152,83 @@ async function verifyHistory(page, data) {
   assert.equal(await git(data.local, 'branch', '--show-current'), 'main')
   await page.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 680, deviceScaleFactor: 1, mobile: false })
   await until('narrow history navigation', () => page.evaluate('!!document.querySelector(".history-compact-nav")?.getClientRects().length'))
-  assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
   await capture(page, 'history-narrow')
+  await until('no document horizontal overflow', () => page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+}
+
+/** Toggles a visible file checkbox without invoking any Git staging action. */
+async function checkFile(page, label) {
+  await select(page, '.git-panel [aria-label=' + JSON.stringify(label) + ']')
+}
+
+/** Verifies both commit modes, exact candidate verification and an unchanged editor buffer. */
+async function verifyCommit(page, data) {
+  const { local, merge } = data
+  await select(page, 'button[aria-label="Git 变更"]')
+  await waitText(page, '未纳入版本管理')
+  await checkFile(page, '变更文件 notes.txt')
+  assert.equal(await git(local, 'diff', '--cached', '--name-only'), '')
+  await until('ordinary file Diff', () => page.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.git-file')).find(el => el.textContent.includes('notes.txt'))
+    if (!button) return false
+    button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+  await until('actual working Diff', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("edited notes")'))
+  await select(page, 'button[aria-label="关闭 Diff"]')
+  await edit(page, 'unsaved editor data')
+  await input(page, 'input[placeholder="提交说明"]', 'Submit only the selected notes')
+  await capture(page, 'ordinary-commit')
+  await click(page, '提交', '.git-commit-actions button')
+  await waitText(page, '这些文件有未保存内容')
+  await writeFile(join(local, 'notes.txt'), 'external change while confirming\n')
+  await click(page, '确认')
+  await until('candidate or snapshot changed', () => page.evaluate('document.body.innerText.includes("内容已变化") || document.body.innerText.includes("状态已变化")'))
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), merge)
+  assert.equal(await git(local, 'diff', '--cached', '--name-only'), '')
+  await click(page, '提交', '.git-commit-actions button')
+  await waitText(page, '候选内容编号')
+  await click(page, '确认')
+  await waitText(page, '已提交 ')
+  assert.equal(await git(local, 'show', '--format=', '--name-only', 'HEAD'), 'notes.txt')
+  assert.equal(await git(local, 'show', 'HEAD:notes.txt'), 'external change while confirming')
+  assert.equal(await git(local, 'ls-files', '--others', '--exclude-standard'), 'scratch.txt')
+  assert.equal(await page.evaluate('document.querySelector(".cm-content")?.innerText.includes("unsaved editor data")'), true)
+
+  await writeFile(join(local, 'src', 'editor.txt'), 'pre-staged content\n')
+  await git(local, 'add', 'src/editor.txt')
+  await writeFile(join(local, 'src', 'editor.txt'), 'remaining working content\n')
+  await writeFile(join(local, 'release.txt'), 'staged separate file\n')
+  await git(local, 'add', 'release.txt')
+  await waitText(page, 'editor.txt')
+  await checkFile(page, '变更文件 release.txt')
+  await input(page, 'input[placeholder="提交说明"]', 'Commit only the reviewed index')
+  const indexBefore = await git(local, 'ls-files', '--stage')
+  const before = await git(local, 'rev-parse', 'HEAD')
+  await click(page, '提交', '.git-commit-actions button')
+  await waitText(page, '有未勾选的暂存文件')
+  await checkFile(page, '变更文件 src/editor.txt')
+  await click(page, '提交', '.git-commit-actions button')
+  assert.equal(await git(local, 'ls-files', '--stage'), indexBefore)
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), before)
+
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '显示暂存区')
+  await waitText(page, '2 个已暂存文件')
+  assert.equal(await git(local, 'ls-files', '--stage'), indexBefore)
+  await capture(page, 'professional-index')
+  await click(page, '提交', '.git-commit-actions button')
+  await waitText(page, 'src/editor.txt')
+  await click(page, '确认')
+  await until('professional commit completed', async () => await git(local, 'rev-parse', 'HEAD') !== before)
+  assert.equal(await git(local, 'show', 'HEAD:src/editor.txt'), 'pre-staged content')
+  assert.equal(await git(local, 'diff', '--name-only'), 'src/editor.txt')
+  assert.equal(await git(local, 'ls-files', '--others', '--exclude-standard'), 'scratch.txt')
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '按文件选择提交')
+  // Prove the draft stayed local, then dispose of the test buffer so the fixture can close normally.
+  await select(page, 'button[aria-label="关闭 notes.txt"]')
+  await waitText(page, '放弃 notes.txt 的未保存修改')
+  await click(page, '确认')
 }
 
 /** Records the unmodified release controls for comparison with the redesigned workbench. */
@@ -180,6 +254,14 @@ async function main() {
   await historyBaseline(page, data)
   if (phase === 'g0') await baseline(page)
   else await verifyHistory(page, data)
+  if (['g2', 'g5'].includes(phase)) {
+    try { await verifyCommit(page, data) }
+    catch (error) {
+      await capture(page, 'commit-failure')
+      console.error(await page.evaluate('document.body.innerText.slice(0, 2200)'))
+      throw error
+    }
+  }
   await close(round)
   console.log(JSON.stringify({ phase, output, merge: data.merge, worktree: data.local }))
 }

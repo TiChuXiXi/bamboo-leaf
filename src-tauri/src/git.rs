@@ -946,31 +946,57 @@ fn reviewed_commit(
     if index.is_empty() {
         return Err("git_no_staged_changes".into());
     }
-    let path = &repo.index;
-    let mut lock = IndexLock::acquire(path)?;
+    let mut lock = IndexLock::acquire(&repo.index)?;
     let (latest, now) = read_status(repo, false)?;
     if latest.stamp != approved.stamp || now != index {
         return Err("git_stale_snapshot".into());
     }
+    let alternate = private_index(repo, index)?;
+    commit_index(
+        repo, approved, index, &alternate, &mut lock, message, amend, cancel,
+    )
+}
+
+/// Seeds a sibling, automatically removed index from the reviewed bytes. An unborn repository has none.
+fn private_index(repo: &Repository, index: &[u8]) -> Result<tempfile::TempPath, String> {
     let mut alternate =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or("git_index_unavailable")?)
+        tempfile::NamedTempFile::new_in(repo.index.parent().ok_or("git_index_unavailable")?)
             .map_err(|_| "git_index_unavailable")?;
     alternate
         .write_all(index)
         .and_then(|_| alternate.as_file().sync_all())
         .map_err(|_| "git_index_unavailable")?;
-    let alternate = alternate.into_temp_path();
+    let path = alternate.into_temp_path();
+    if index.is_empty() {
+        // Git treats a missing index as empty but rejects a zero-length index file.
+        fs::remove_file(&path).map_err(|_| "git_index_unavailable")?;
+    }
+    Ok(path)
+}
+
+/// Commits the supplied private index through native Git and publishes it under the caller's lock.
+#[allow(clippy::too_many_arguments)]
+fn commit_index(
+    repo: &Repository,
+    approved: &Status,
+    index: &[u8],
+    alternate: &Path,
+    lock: &mut IndexLock,
+    message: &str,
+    amend: bool,
+    cancel: &AtomicBool,
+) -> Result<Outcome, String> {
+    if message.trim().is_empty() || message.contains('\0') || message.len() > 8192 {
+        return Err("git_message_required".into());
+    }
+    if head(repo)? != approved.head {
+        return Err("git_stale_snapshot".into());
+    }
     let mut args = vec!["-c", "core.fsmonitor=false", "commit", "-m", message];
     if amend {
         args.push("--amend");
     }
-    let commit = command(
-        &repo.root,
-        &args,
-        256 * 1024,
-        Some(cancel),
-        Some(&alternate),
-    );
+    let commit = command(&repo.root, &args, 256 * 1024, Some(cancel), Some(alternate));
     let new_head = head(repo)?;
     if let Err(error) = commit {
         // An unrelated writer may have moved HEAD during a cancelled or failed command.
@@ -990,16 +1016,144 @@ fn reviewed_commit(
         pushed: false,
         push_error: None,
     };
-    match index_data(&alternate) {
+    match index_data(alternate) {
         Ok(data) if data == index => (),
         Ok(data) if !data.is_empty() => {
-            if let Err(error) = lock.publish(path, &data) {
+            if let Err(error) = lock.publish(&repo.index, &data) {
                 result.push_error = Some(error);
             }
         }
         _ => result.push_error = Some("git_index_update_failed".into()),
     }
     Ok(result)
+}
+
+/// Checks active index-mutating hooks before offering an exact file-selection commit.
+fn selection_hooks(repo: &Repository) -> Result<(), String> {
+    // These hooks receive Git's candidate index. The professional workflow deliberately honors it.
+    for explicit in ["pre-commit", "prepare-commit-msg", "commit-msg"] {
+        let argument = format!("hooks/{explicit}");
+        let output = command(
+            &repo.root,
+            &["rev-parse", "--git-path", &argument],
+            4096,
+            None,
+            None,
+        )?;
+        let path = repo.root.join(line(&output)?);
+        match path.try_exists() {
+            Ok(false) => (),
+            Ok(true) => return Err("git_selection_hooks".into()),
+            Err(_) => return Err("git_index_unavailable".into()),
+        }
+    }
+    Ok(())
+}
+
+/// Builds a prospective tree from a scoped selection. The real index and worktree remain untouched.
+fn selection_tree(
+    repo: &Repository,
+    snapshot: &Status,
+    index: &[u8],
+    requested: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Result<(tempfile::TempPath, String), String> {
+    if !snapshot.writable {
+        return Err("git_read_only_scope".into());
+    }
+    if snapshot.operation.is_some() || snapshot.changes.iter().any(|row| row.conflict) {
+        return Err("git_conflict".into());
+    }
+    let picked = requested
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    if picked.is_empty() || picked.len() > 128 || picked.len() != requested.len() {
+        return Err("git_select_changes".into());
+    }
+    for row in snapshot.changes.iter().filter(|row| row.index != '.') {
+        if !picked.contains(row.path.as_str()) || row.worktree != '.' {
+            return Err("git_selection_index".into());
+        }
+    }
+    selection_hooks(repo)?;
+    let rows = snapshot
+        .changes
+        .iter()
+        .filter(|row| picked.contains(row.path.as_str()) && !row.ignored)
+        .collect::<Vec<_>>();
+    if rows.len() != picked.len() {
+        return Err("git_stale_snapshot".into());
+    }
+    let allowed = literal_paths(repo, rows.iter().copied())?;
+    let working = literal_paths(
+        repo,
+        rows.iter()
+            .copied()
+            .filter(|row| row.worktree != '.' || row.untracked),
+    )?;
+    let alternate = private_index(repo, index)?;
+    if !working.is_empty() {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "add",
+            "--all",
+            "--",
+        ];
+        args.extend(working.iter().map(String::as_str));
+        command(&repo.root, &args, 256 * 1024, cancel, Some(&alternate))?;
+    }
+    let changed = command(
+        &repo.root,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "-z",
+        ],
+        STATUS_LIMIT,
+        cancel,
+        Some(&alternate),
+    )?;
+    let changed: BTreeSet<_> = std::str::from_utf8(&changed)
+        .map_err(|_| "invalid_git_status")?
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .collect();
+    if changed.is_empty()
+        || changed
+            .iter()
+            .any(|path| !allowed.iter().any(|item| item == path))
+    {
+        return Err("git_selection_changed".into());
+    }
+    let output = command(&repo.root, &["write-tree"], 4096, cancel, Some(&alternate))?;
+    let tree = line(&output)?;
+    if !object_id(tree) {
+        return Err("git_selection_changed".into());
+    }
+    Ok((alternate, tree.into()))
+}
+
+/// Returns the exact prospective tree ID for the supplied status stamp and selected files.
+pub(crate) fn preview_selection(
+    repo: &Repository,
+    stamp: &str,
+    paths: &[String],
+) -> Result<String, String> {
+    let (snapshot, index) = read_status(repo, false)?;
+    if snapshot.stamp != stamp {
+        return Err("git_stale_snapshot".into());
+    }
+    let (_, oid) = selection_tree(repo, &snapshot, &index, paths, None)?;
+    if read_status(repo, false)?.0.stamp != stamp {
+        return Err("git_stale_snapshot".into());
+    }
+    Ok(oid)
 }
 
 /// Expands selected status paths into literal pathspecs, retaining both halves of a rename.
@@ -1012,20 +1166,34 @@ fn selected_paths(
     if requested.is_empty() || requested.len() > 128 {
         return Err("git_select_changes".into());
     }
+    let rows = requested
+        .iter()
+        .map(|path| {
+            let row = snapshot
+                .changes
+                .iter()
+                .find(|row| &row.path == path)
+                .ok_or("git_stale_snapshot")?;
+            if row.ignored
+                || row.conflict
+                || (staged && row.index == '.')
+                || (!staged && !row.untracked && row.worktree == '.')
+            {
+                return Err("git_stale_snapshot".into());
+            }
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    literal_paths(repo, rows.into_iter())
+}
+
+/// Validates and deduplicates literal file paths. Checks rename endpoints within the worktree.
+fn literal_paths<'a>(
+    repo: &Repository,
+    rows: impl Iterator<Item = &'a Row>,
+) -> Result<Vec<String>, String> {
     let mut paths = BTreeSet::new();
-    for path in requested {
-        let row = snapshot
-            .changes
-            .iter()
-            .find(|row| &row.path == path)
-            .ok_or("git_stale_snapshot")?;
-        if row.ignored
-            || row.conflict
-            || (staged && row.index == '.')
-            || (!staged && !row.untracked && row.worktree == '.')
-        {
-            return Err("git_stale_snapshot".into());
-        }
+    for row in rows {
         for path in std::iter::once(row.path.as_str()).chain(row.original.as_deref()) {
             let local = repo.root.join(files::relative(path)?);
             match fs::symlink_metadata(&local) {
@@ -1196,6 +1364,40 @@ pub fn mutate(
                 cancel,
             )?;
             if request.kind == "commit_push" && outcome.push_error.is_none() {
+                match push(repo, &snapshot, request.remote.as_deref(), cancel) {
+                    Ok(()) => outcome.pushed = true,
+                    Err(error) => outcome.push_error = Some(error),
+                }
+            }
+        }
+        "commit_selected" | "amend_selected" | "commit_selected_push" => {
+            if !request.confirmed {
+                return Err("git_confirmation_required".into());
+            }
+            let mut lock = IndexLock::acquire(&repo.index)?;
+            let (latest, bytes) = read_status(repo, false)?;
+            if latest.stamp != snapshot.stamp || bytes != index {
+                return Err("git_stale_snapshot".into());
+            }
+            let (alternate, oid) =
+                selection_tree(repo, &snapshot, &index, &request.paths, Some(cancel))?;
+            if request.version.as_deref() != Some(oid.as_str()) {
+                return Err("git_selection_changed".into());
+            }
+            if read_status(repo, false)?.0.stamp != snapshot.stamp {
+                return Err("git_stale_snapshot".into());
+            }
+            outcome = commit_index(
+                repo,
+                &snapshot,
+                &index,
+                &alternate,
+                &mut lock,
+                request.message.as_deref().unwrap_or_default(),
+                kind == "amend_selected",
+                cancel,
+            )?;
+            if kind == "commit_selected_push" && outcome.push_error.is_none() {
                 match push(repo, &snapshot, request.remote.as_deref(), cancel) {
                     Ok(()) => outcome.pushed = true,
                     Err(error) => outcome.push_error = Some(error),
