@@ -17,7 +17,7 @@ const stable = 'anchor one\nanchor two\nanchor three\nanchor four\nanchor five\n
 
 /** Runs local Git in one temporary fixture and returns its machine-readable output. */
 async function git(cwd, ...args) {
-  const result = await exec('git.exe', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 45000 })
+  const result = await exec('git.exe', args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 45000, maxBuffer: 3 * 1024 * 1024 })
   return result.stdout.trimEnd()
 }
 
@@ -77,8 +77,10 @@ async function stressFixture(base) {
   const records = ['blob\nmark :1\ndata 12\nstress text\n']
   for (let i = 1; i <= COUNT; i++) {
     const message = 'Stress commit ' + i
+    // A clock-skewed root must sort first even though Git traverses it last.
+    const timestamp = 1_700_000_000 + (i === 1 ? COUNT + 1 : i)
     records.push('commit refs/heads/main\nmark :' + (i + 1) + '\ncommitter M3 Stress <m3-stress@example.invalid> '
-      + (1_700_000_000 + i) + ' +0000\ndata ' + message.length + '\n' + message + '\n'
+      + timestamp + ' +0000\ndata ' + message.length + '\n' + message + '\n'
       + (i === 1 ? files : '') + '\n')
   }
   await new Promise((resolve, reject) => {
@@ -263,13 +265,24 @@ async function stress(project, active, extra) {
   }
   await until('five large fixture tabs', () => big.page.evaluate('document.querySelectorAll(".editor-tab").length >= 5'))
   await until('five third fixture tabs', () => extraWindow.page.evaluate('document.querySelectorAll(".editor-tab").length >= 5'))
+  const order = (await git(project, 'log', '--topo-order', '--format=%ct %H', 'HEAD')).split(/\r?\n/)
+    .map(line => line.split(' ')).sort((a, b) => Number(b[0]) - Number(a[0])).map(([, oid]) => oid)
   const started = performance.now()
   await clickSelector(big.page, 'button[aria-label="Git 历史"]')
-  await until('stress first commit page', () => big.page.evaluate('document.querySelector(".history-row")?.innerText.includes("Stress commit 20050")'))
+  await until('clock-skewed root first', () => big.page.evaluate(
+    'document.querySelector(".history-row")?.dataset.commit === ' + JSON.stringify(order[0]),
+  ))
   const initialHistoryMs = performance.now() - started
   await big.page.evaluate('(() => { const el = document.querySelector(".history-scroll"); el.scrollTop = el.scrollHeight; })()')
   await waitText(big.page, '1–256')
-  const expected = await git(project, 'rev-list', '--skip=19999', '--max-count=1', 'HEAD')
+  // Keep the page boundary in view to verify both pages share the same global date order.
+  await big.page.evaluate('document.querySelector(".history-scroll").scrollTop = 125 * 27')
+  await until('adjacent chronological pages', () => big.page.evaluate(`(() => {
+    const ids = [...document.querySelectorAll('.history-row')].map(row => row.dataset.commit)
+    const at = ids.indexOf(${JSON.stringify(order[127])})
+    return at >= 0 && ids[at + 1] === ${JSON.stringify(order[128])}
+  })()`))
+  const expected = order[19999]
   const deep = performance.now()
   await input(big.page, '.history-footer input', '20000')
   await click(big.page, '跳转', '.history-footer button')

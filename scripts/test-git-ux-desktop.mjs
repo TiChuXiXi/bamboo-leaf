@@ -17,6 +17,14 @@ async function git(cwd, ...args) {
   return stdout.trim()
 }
 
+/** Runs a fixture commit with an explicit author and committer clock. */
+async function gitAt(cwd, date, ...args) {
+  await exec('git.exe', args, {
+    cwd, windowsHide: true, timeout: 30000,
+    env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+  })
+}
+
 /** Creates the scenario's private repositories and returns their paths and known commit IDs. */
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'bambooleaf-gux-'))
@@ -33,22 +41,22 @@ async function fixture() {
   await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n')
   await writeFile(join(local, 'notes.txt'), 'initial notes\n')
   await git(local, 'add', '.')
-  await git(local, 'commit', '-qm', 'Initial workspace')
+  await gitAt(local, '2026-10-25T09:00:00+08:00', 'commit', '-qm', 'Initial workspace')
   const root = await git(local, 'rev-parse', 'HEAD')
   await git(local, 'branch', 'feature/editor')
   await git(local, 'branch', 'release/next')
   await writeFile(join(local, 'src', 'editor.txt'), 'main branch\nline two\nline three\n')
-  await git(local, 'commit', '-qam', 'Improve the editor')
+  await gitAt(local, '2026-12-03T09:00:00+08:00', 'commit', '-qam', 'Improve the editor')
   await git(local, 'switch', 'feature/editor')
   await writeFile(join(local, 'feature.txt'), 'feature\n')
   await git(local, 'add', 'feature.txt')
-  await git(local, 'commit', '-qm', 'Add feature documentation')
+  await gitAt(local, '2026-10-30T09:00:00+08:00', 'commit', '-qm', 'Add feature documentation')
   await git(local, 'switch', 'release/next')
   await writeFile(join(local, 'release.txt'), 'release notes\n')
   await git(local, 'add', 'release.txt')
-  await git(local, 'commit', '-qm', 'Prepare the next release')
+  await gitAt(local, '2026-12-01T09:00:00+08:00', 'commit', '-qm', 'Prepare the next release')
   await git(local, 'switch', 'main')
-  await git(local, 'merge', '-q', '--no-ff', '-m', 'Integrate feature and release branches', 'feature/editor', 'release/next')
+  await gitAt(local, '2026-12-02T09:00:00+08:00', 'merge', '-q', '--no-ff', '-m', 'Integrate feature and release branches', 'feature/editor', 'release/next')
   const merge = await git(local, 'rev-parse', 'HEAD')
   await git(local, 'tag', '-a', 'v1.0', '-m', 'Release baseline', root)
   await git(local, 'init', '-q', '--bare', '-b', 'main', remote)
@@ -85,7 +93,12 @@ function visibleCommits(page) {
 /** Opens Git history and verifies its displayed commits against Git in the same repository. */
 async function historyBaseline(page, data) {
   const args = ['--branches', '--remotes', '--tags', 'HEAD']
-  const expected = (await git(data.local, 'log', '--topo-order', '--format=%H', ...args)).split(/\r?\n/)
+  const ordered = (await git(data.local, 'log', '--topo-order', '--format=%ct %H', ...args))
+    .split(/\r?\n/).map(line => line.split(' '))
+  const topology = ordered.map(([, oid]) => oid)
+  const chronological = [...ordered].sort((a, b) => Number(b[0]) - Number(a[0])).map(([, oid]) => oid)
+  assert.notDeepEqual(topology, chronological, 'fixture actually differs from date order')
+  const expected = phase === 'g0' ? topology : chronological
   const parents = await git(data.local, 'log', '--topo-order', '--format=%H %P', ...args)
   const refs = await git(data.local, 'symbolic-ref', 'HEAD')
   const graph = await git(data.local, 'log', '--all', '--graph', '--decorate', '--oneline', '--topo-order')
@@ -93,6 +106,20 @@ async function historyBaseline(page, data) {
   await select(page, 'button[aria-label="Git 历史"]')
   await until('same worktree history', async () => (await visibleCommits(page)).length === expected.length)
   assert.deepEqual(await visibleCommits(page), expected)
+  if (phase !== 'g0') {
+    const dates = await page.evaluate('[...document.querySelectorAll(".history-row time")].map(time => Date.parse(time.dateTime))')
+    assert.deepEqual(dates, [...dates].sort((a, b) => b - a))
+    const pointer = await page.evaluate(`(() => {
+      const subject = document.querySelector('.history-subject > .file-name')
+      const bounds = subject.getBoundingClientRect()
+      return { x: Math.round(bounds.left + Math.min(bounds.width / 2, 50)), y: Math.round(bounds.top + bounds.height / 2) }
+    })()`)
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...pointer })
+    await page.evaluate('new Promise(resolve => setTimeout(resolve, 750))')
+    assert.equal(await page.evaluate(`document.querySelector('.history-subject > .file-name:hover') !== null &&
+      ![...document.querySelectorAll('.n-popover--tooltip, [role=tooltip]')].some(node => node.getClientRects().length)`),
+    true, 'hovering a commit title shows no duplicate popup')
+  }
   const pixels = await page.evaluate(`(() => {
     const canvas = document.querySelector('.history-canvas')
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
@@ -105,7 +132,8 @@ async function historyBaseline(page, data) {
   assert.ok(pixels.length > 12, 'real branches occupy more than a single graph lane')
   await writeFile(join(output, 'git-cli.txt'), [
     await git(data.local, 'rev-parse', '--show-toplevel'), refs, await git(data.local, 'show-ref', '--head'),
-    parents, graph, 'UI commit IDs: ' + JSON.stringify(await visibleCommits(page)),
+    parents, graph, 'Chronological CLI OIDs: ' + chronological.join(', '),
+    'UI commit IDs: ' + JSON.stringify(await visibleCommits(page)),
     'Painted graph columns: ' + JSON.stringify(pixels),
     'Path src/editor.txt: ' + await git(data.local, 'log', '--full-history', '--format=%H', ...args, '--', 'src/editor.txt'),
   ].join('\n\n') + '\n')

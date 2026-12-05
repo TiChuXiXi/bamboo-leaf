@@ -1,5 +1,5 @@
-// Lay out real parent IDs in stable lanes, retaining the frontier across page appends.
-import type { Commit } from './git-history'
+// Lay out actual commit relationships in chronological rows and keep open lanes across page appends.
+import type { GraphLinks } from './git-history'
 
 export const GRAPH_LANES = 32
 export const ROW_HEIGHT = 27
@@ -22,10 +22,10 @@ export function createGraph() {
     return slot
   }
 
-  /** Consumes one commit in child-before-parent order. A filtered-out parent becomes a stub. */
-  function append(commit: Commit, eligible?: ReadonlySet<string>): GraphRow {
-    const incoming = frontier.findIndex(lane => lane?.oid === commit.oid)
-    const lane = incoming === -1 ? allocate(commit.oid, nextColor++) : incoming
+  /** Appends the given commit and its exact forward neighbors. A hidden parent ends with a stub. */
+  function append(oid: string, links: GraphLinks): GraphRow {
+    const incoming = frontier.findIndex(lane => lane?.oid === oid)
+    const lane = incoming === -1 ? allocate(oid, nextColor++) : incoming
     const color = frontier[lane]?.color ?? 0
     const edges: Edge[] = []
     for (let index = 0; index < Math.min(GRAPH_LANES, frontier.length); index++) {
@@ -34,14 +34,11 @@ export function createGraph() {
     }
     if (incoming !== -1) edges.push({ from: lane, to: lane, color, mode: 'before' })
     frontier[lane] = undefined
+    if (links.omittedParent) edges.push({ from: lane, to: lane, color, mode: 'boundary' })
     let first = true
-    for (const parent of new Set(commit.parents)) {
-      if (eligible && !eligible.has(parent)) {
-        edges.push({ from: lane, to: lane, color, mode: 'boundary' })
-        continue
-      }
-      const existing = frontier.findIndex(item => item?.oid === parent)
-      const channel = existing === -1 ? allocate(parent, first ? color : nextColor++, first ? lane : undefined) : existing
+    for (const neighbor of new Set(links.following)) {
+      const existing = frontier.findIndex(item => item?.oid === neighbor)
+      const channel = existing === -1 ? allocate(neighbor, first ? color : nextColor++, first ? lane : undefined) : existing
       edges.push({ from: lane, to: channel, color: frontier[channel]?.color ?? color, mode: 'after' })
       first = false
     }

@@ -1,9 +1,16 @@
 // Read Git history, commit trees and line attribution through bounded native commands.
 use crate::git::{self, Diff, Repository};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 const LIMIT: u64 = 4 * 1024 * 1024;
+// Sort only IDs, timestamps and relationships before loading full metadata for a single page.
+const CHRONOLOGY_LIMIT: u64 = 32 * 1024 * 1024;
+const ORDER_FORMAT: &str = "--format=%x1e%H%x00%ct%x00%P";
 const PAGE: usize = 128;
 const LOG_FORMAT: &str = "--format=%x1e%H%x00%P%x00%an%x00%cI%x00%D%x00%s";
 
@@ -85,9 +92,23 @@ pub struct Page {
     references: Vec<Reference>,
     stamp: String,
     next: Option<usize>,
-    next_oid: Option<String>,
-    // The graph needs boundary stubs even when only the window's directory scope filters the log.
+    graph: Vec<GraphLinks>,
     path_limited: bool,
+}
+
+// Edges are directed forward in display order. The commit details always keep the true parents.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphLinks {
+    following: Vec<String>,
+    omitted_parent: bool,
+}
+
+struct ChronologyRow {
+    oid: String,
+    timestamp: i64,
+    parents: Vec<String>,
+    file_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -188,13 +209,23 @@ pub fn read(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Re
 
 /// Runs only native arguments, with literal paths and physical objects. Returns bounded stdout.
 fn run(repo: &Repository, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    run_bounded(repo, args, cancel, LIMIT)
+}
+
+/// Applies the normal read restrictions with the caller's bounded output allowance.
+fn run_bounded(
+    repo: &Repository,
+    args: &[&str],
+    cancel: &AtomicBool,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     let mut native = vec![
         "--literal-pathspecs",
         "--no-replace-objects",
         "--no-lazy-fetch",
     ];
     native.extend_from_slice(args);
-    git::command(&repo.root, &native, LIMIT, Some(cancel), None)
+    git::command(&repo.root, &native, limit, Some(cancel), None)
 }
 
 /// Checks a full SHA-1 or SHA-256 identifier before it is used as a revision.
@@ -368,7 +399,7 @@ fn calendar_day(value: &str) -> bool {
     year > 0 && day > 0 && day <= length
 }
 
-/// Validates filters and returns one reproducible topology page whose references stayed stable.
+/// Validates filters and returns one chronological page whose references stayed stable.
 fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, String> {
     let Read::Log {
         reference,
@@ -448,12 +479,10 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
             references: initial.names,
             stamp: initial.stamp,
             next: None,
-            next_oid: None,
+            graph: Vec::new(),
             path_limited: !path.is_empty() || repo.scope != repo.root,
         });
     }
-    let skip = format!("--skip={offset}");
-    let limit = format!("--max-count={}", PAGE + 1);
     let author_opt = format!("--author={author}");
     let grep_opt = format!("--grep={text}");
     let since_opt = format!("--since-as-filter={since}T00:00:00");
@@ -464,13 +493,11 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
         "--no-show-signature",
         "--no-notes",
         "--encoding=UTF-8",
-        "--decorate=short",
+        "--no-decorate",
         "--fixed-strings",
         "--regexp-ignore-case",
-        LOG_FORMAT,
+        ORDER_FORMAT,
         "-z",
-        &skip,
-        &limit,
     ];
     let follow = *follow && !path.is_empty();
     if follow {
@@ -526,45 +553,63 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
     if !path.is_empty() {
         args.push(path);
     }
-    let output = run(repo, &args, cancel)?;
-    if references(repo, cancel)?.stamp != initial.stamp {
-        return Err("git_history_changed".into());
-    }
-    let mut result = page(output, offset, initial.names, initial.stamp, follow)?;
-    result.path_limited = !path.is_empty();
-    if !scope.is_empty() {
-        if follow {
-            // The next raw record can be outside the window after crossing a rename boundary.
-            result.next_oid = None;
+    let output = run_bounded(repo, &args, cancel, CHRONOLOGY_LIMIT).map_err(|error| {
+        if error == "tool_output_limit" {
+            "git_history_order_limit".into()
+        } else {
+            error
         }
-        // Git can follow a rename across the opened directory boundary. Keep older outside paths private.
-        result.rows.retain(|row| {
+    })?;
+    let mut order = chronology(&output, follow, cancel)?;
+    if !scope.is_empty() && follow {
+        // Git may follow a rename outside the opened directory. Exclude those records before sorting or linking.
+        order.retain(|row| {
             row.file_path
                 .as_deref()
                 .is_none_or(|name| scoped_path(repo, name).unwrap_or(false))
         });
     }
-    Ok(result)
+    // Keep Git's topological order only as a stable tie-break for identical commit timestamps.
+    order.sort_by_key(|row| Reverse(row.timestamp));
+    let (rows, graph, next) = chronological_page(repo, &order, *offset, cancel)?;
+    if references(repo, cancel)?.stamp != initial.stamp {
+        return Err("git_history_changed".into());
+    }
+    Ok(Page {
+        rows,
+        graph,
+        next,
+        references: initial.names,
+        stamp: initial.stamp,
+        path_limited: !path.is_empty(),
+    })
 }
 
-/// Parses fixed count fields followed by optional name-status tokens. A record marker is recognized
-/// only at token boundaries, so a control character inside an author or subject is harmless.
-fn page(
-    output: Vec<u8>,
-    offset: &usize,
-    references: Vec<Reference>,
-    stamp: String,
+/// Parses Git's compact ordering records and retains the path observed by Git's rename traversal.
+fn chronology(
+    output: &[u8],
     follow: bool,
-) -> Result<Page, String> {
-    let text = std::str::from_utf8(&output).map_err(|_| "git_history_output")?;
+    cancel: &AtomicBool,
+) -> Result<Vec<ChronologyRow>, String> {
+    let text = std::str::from_utf8(output).map_err(|_| "git_history_output")?;
     let mut fields = text.split('\0').peekable();
     let mut rows = Vec::new();
     while let Some(marker) = fields.next() {
         if marker.is_empty() {
             continue;
         }
+        if rows.len().is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+            return Err("git_cancelled".into());
+        }
         let oid = marker.strip_prefix('\x1e').ok_or("git_history_output")?;
-        let mut row = commit(oid, &mut fields)?;
+        require_oid(oid)?;
+        let timestamp = fields
+            .next()
+            .ok_or("git_history_output")?
+            .parse()
+            .map_err(|_| "git_history_output")?;
+        let parents = parents(&mut fields)?;
+        let mut file_path = None;
         if follow {
             while fields
                 .peek()
@@ -575,44 +620,127 @@ fn page(
                     continue;
                 }
                 let first = fields.next().ok_or("git_history_output")?;
-                let rename = code.starts_with(['R', 'C']);
-                let last = if rename {
+                let last = if code.starts_with(['R', 'C']) {
                     fields.next().ok_or("git_history_output")?
                 } else {
                     first
                 };
-                // The new path belongs to this snapshot. The preceding row uses Git's followed path.
-                row.file_path = Some(last.to_owned());
+                file_path = Some(last.to_owned());
             }
         }
-        rows.push(row);
+        rows.push(ChronologyRow {
+            oid: oid.to_owned(),
+            timestamp,
+            parents,
+            file_path,
+        });
     }
-    let next = (rows.len() > PAGE).then_some(*offset + PAGE);
-    // Advertise the next true commit so sparse graph pages can continue direct edges without reflow.
-    let next_oid = rows.get(PAGE).map(|row| row.oid.clone());
-    rows.truncate(PAGE);
-    Ok(Page {
-        rows,
-        references,
-        stamp,
-        next,
-        next_oid,
-        path_limited: false,
-    })
+    Ok(rows)
 }
 
-/// Reads the six commit fields shared by log and detail; all parent IDs remain complete.
-fn commit<'a>(oid: &str, fields: &mut impl Iterator<Item = &'a str>) -> Result<Commit, String> {
-    require_oid(oid)?;
-    let parents = fields
+/// Loads only the requested sorted IDs. Returns their graph links and the next offset, without changing Git.
+fn chronological_page(
+    repo: &Repository,
+    order: &[ChronologyRow],
+    offset: usize,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Commit>, Vec<GraphLinks>, Option<usize>), String> {
+    let end = (offset + PAGE).min(order.len());
+    let Some(selected) = order
+        .get(offset..end)
+        .filter(|selected| !selected.is_empty())
+    else {
+        return Ok((Vec::new(), Vec::new(), None));
+    };
+    let mut args = vec![
+        "log",
+        "--no-walk=unsorted",
+        "--no-show-signature",
+        "--no-notes",
+        "--encoding=UTF-8",
+        "--decorate=short",
+        "--no-patch",
+        LOG_FORMAT,
+        "-z",
+    ];
+    args.extend(selected.iter().map(|row| row.oid.as_str()));
+    args.push("--");
+    let output = run(repo, &args, cancel)?;
+    let text = std::str::from_utf8(&output).map_err(|_| "git_history_output")?;
+    // Only empty record separators may be skipped. Empty author, decoration and subject fields are meaningful.
+    let mut tokens = text.split('\0');
+    let mut rows = Vec::with_capacity(selected.len());
+    for indexed in selected {
+        let marker = tokens
+            .by_ref()
+            .find(|field| !field.is_empty())
+            .ok_or("git_history_output")?;
+        let oid = marker.strip_prefix('\x1e').ok_or("git_history_output")?;
+        if oid != indexed.oid {
+            return Err("git_history_output".into());
+        }
+        let mut row = commit(oid, &mut tokens)?;
+        row.file_path.clone_from(&indexed.file_path);
+        rows.push(row);
+    }
+    if tokens.any(|field| !field.is_empty()) {
+        return Err("git_history_output".into());
+    }
+    let graph = chronological_links(order, offset, end, cancel)?;
+    Ok((rows, graph, (end < order.len()).then_some(end)))
+}
+
+/// Orients each real relationship toward the row drawn later, including parents with newer clock times.
+fn chronological_links(
+    order: &[ChronologyRow],
+    offset: usize,
+    end: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<GraphLinks>, String> {
+    let positions: HashMap<_, _> = order
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.oid.as_str(), index))
+        .collect();
+    let mut links: Vec<_> = (offset..end).map(|_| GraphLinks::default()).collect();
+    for (index, child) in order.iter().enumerate().skip(offset) {
+        if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
+            return Err("git_cancelled".into());
+        }
+        for parent in &child.parents {
+            match positions.get(parent.as_str()).copied() {
+                Some(other) if (offset..end).contains(&other) && other < index => {
+                    // With a newer parent, its row starts the edge toward this actual child.
+                    links[other - offset].following.push(child.oid.clone());
+                }
+                Some(other) if index < end && other > index => {
+                    links[index - offset].following.push(parent.clone());
+                }
+                None if index < end => links[index - offset].omitted_parent = true,
+                _ => (),
+            }
+        }
+    }
+    Ok(links)
+}
+
+/// Reads and validates the complete parent IDs shared by both native log formats.
+fn parents<'a>(fields: &mut impl Iterator<Item = &'a str>) -> Result<Vec<String>, String> {
+    fields
         .next()
         .ok_or("git_history_output")?
         .split_ascii_whitespace()
         .map(|id| {
             require_oid(id)?;
-            Ok::<_, String>(id.to_owned())
+            Ok(id.to_owned())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// Reads the six commit fields shared by log and detail; all parent IDs remain complete.
+fn commit<'a>(oid: &str, fields: &mut impl Iterator<Item = &'a str>) -> Result<Commit, String> {
+    require_oid(oid)?;
+    let parents = parents(fields)?;
     let author = fields
         .next()
         .ok_or("git_history_output")?

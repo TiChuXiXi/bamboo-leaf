@@ -306,11 +306,8 @@ async function loadPage(offset: number, replace: boolean) {
     }
     rows.value = [...rows.value, ...result.rows]
     pathLimited.value = result.pathLimited
-    // A sparse page can continue a direct parent on the next page without relabeling existing rows.
-    // More distant parents retain a boundary rather than implying a direct link across hidden commits.
-    const known = sparse.value || result.pathLimited ? new Set(result.rows.map(row => row.oid)) : undefined
-    if (result.nextOid) known?.add(result.nextOid)
-    graphRows.value = [...graphRows.value, ...result.rows.map(row => graph.append(row, known))]
+    // Git's verified edges follow the display order, including a child whose timestamp is older than its parent.
+    graphRows.value = [...graphRows.value, ...result.graph.map((links, index) => graph.append(result.rows[index]!.oid, links))]
     references.value = result.references
     nextPage.value = result.next
     if (replace && !positionalHint.value && !rows.value.some(row => row.oid === selected.value)) {
@@ -667,7 +664,7 @@ onBeforeUnmount(() => {
       </aside>
       <div class="history-list-region">
         <div class="history-labels" :style="{ '--graph-width': graphWidth + 'px' }">
-          <span>日期与时间</span><span>拓扑</span><span>提交说明</span><span>作者</span><span>编号</span>
+          <span aria-label="提交时间，从新到旧">提交时间 ↓</span><span>拓扑</span><span>提交说明</span><span>作者</span><span>编号</span>
         </div>
         <div class="history-list-frame">
           <div ref="list" class="history-scroll" tabindex="0" aria-label="提交列表" @scroll="scrolled">
@@ -677,20 +674,16 @@ onBeforeUnmount(() => {
                   :data-commit="row.oid" :aria-pressed="row.oid === selected" :style="{ height: ROW_HEIGHT + 'px' }"
                   @click="selectRow(row)" @keydown.enter.self="selectRow(row)" @keydown.space.self.prevent="selectRow(row)"
                   @contextmenu.prevent="showCommitMenu($event, row)">
-                  <time :datetime="row.date" :title="row.date">{{ logTime(row.date) }}</time>
+                  <time :datetime="row.date">{{ logTime(row.date) }}</time>
                   <span aria-hidden="true" />
                   <span class="history-subject">
-                    <NTooltip :delay="600"><template #trigger><span class="file-name">{{ row.subject }}</span></template>{{ row.subject }}</NTooltip>
-                    <NTooltip v-if="decorations.has(row.oid)" :delay="600">
-                      <template #trigger><small class="history-ref">{{ decorations.get(row.oid)?.map(item => item.name.replace(/^refs\/(heads|remotes|tags)\//, '')).join(' · ') }}</small></template>
-                      {{ decorations.get(row.oid)?.map(item => item.name).join(' · ') }}
-                    </NTooltip>
+                    <span class="file-name">{{ row.subject }}</span>
+                    <small v-if="decorations.has(row.oid)" class="history-ref">
+                      {{ decorations.get(row.oid)?.map(item => item.name.replace(/^refs\/(heads|remotes|tags)\//, '')).join(' · ') }}
+                    </small>
                   </span>
-                  <span :title="row.author">{{ row.author }}</span>
-                  <NTooltip :delay="600">
-                    <template #trigger><button class="history-hash" type="button" aria-label="复制提交编号" @click.stop="copyHash(row.oid)">{{ row.oid.slice(0, 9) }}</button></template>
-                    {{ row.oid }}
-                  </NTooltip>
+                  <span>{{ row.author }}</span>
+                  <button class="history-hash" type="button" aria-label="复制提交编号" @click.stop="copyHash(row.oid)">{{ row.oid.slice(0, 9) }}</button>
                 </div>
                 <!-- The graph and rows share a scroll layer, so they move together between paints. -->
                 <canvas ref="canvas" class="history-canvas"
@@ -711,7 +704,7 @@ onBeforeUnmount(() => {
           <NButton size="tiny" quaternary :disabled="!rowNumber || loading" @click="gotoRow">跳转</NButton>
           <BlLoading v-if="loading" size="small" />
           <span v-if="pathLimited && !fileFilter" class="side-note">仅显示已打开目录内的提交</span>
-          <span v-if="sparse || pathLimited || pageStart" class="side-note">虚线表示当前筛选或分页范围外的父提交</span>
+          <span v-if="sparse || excludedRef || pathLimited || pageStart" class="side-note">虚线表示当前筛选或分页范围外的父提交</span>
         </div>
       </div>
       <aside class="history-details" :style="detailsStyle" aria-label="提交详情">

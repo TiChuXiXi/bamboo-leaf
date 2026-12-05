@@ -11,13 +11,15 @@ export interface Commit {
   subject: string
   filePath: string | null
 }
+/** Real graph edges oriented toward rows that appear later in the displayed order. */
+export interface GraphLinks { following: string[]; omittedParent: boolean }
 export interface HistoryReference { name: string; oid: string; symbolic: string | null }
 export interface HistoryPage {
   rows: Commit[]
   references: HistoryReference[]
   stamp: string
   next: number | null
-  nextOid: string | null
+  graph: GraphLinks[]
   pathLimited: boolean
 }
 export interface HistoryFilter {
@@ -106,6 +108,7 @@ const messages: Record<string, string> = {
   git_history_date: '请输入有效的 YYYY-MM-DD 日期，截止日期须晚于或等于起始日期。',
   git_history_follow: '跟随重命名适用于指定分支上的单个文件。',
   git_history_filter: '筛选值超出了允许范围。',
+  git_history_order_limit: '历史范围太大。请选择分支或缩小筛选范围，再按时间查看。',
   git_history_output: '无法读取完整的 Git 历史记录。',
   path_outside_workspace: '路径超出了当前工作区。',
   tool_output_limit: '数据超出读取上限，请缩小筛选范围。',

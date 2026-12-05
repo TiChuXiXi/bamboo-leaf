@@ -102,3 +102,11 @@ Windows release、1500×900 WebView2、460 个跟踪文件、100 个变更、192
 六处列表都完整走完了连续滚轮输入。项目文件树、顶栏分支列表、变更列表、历史分支树和提交列表也验证了滑动途中反向。提交图与行的位置对齐，系统启用减少动态效果时直接滚动。M3 的 20,050 条提交回归通过，深页保持 10 个提交行 DOM，重命名历史、归因、真实三父提交和分页继续通过。类型与格式检查、6 项前端和 11 项 Rust 测试通过。
 
 [前后采样](../../runtime/artifacts/wheel-scroll/measurements.json) · [桌面回归日志](../../runtime/artifacts/wheel-scroll/desktop.txt) · [滚轮测试](../../scripts/test-wheel-desktop.mjs) · [Windows 修复版](../../runtime/wheel-target/release/BambooLeaf-Scroll.exe)
+
+## 2026-12-05 历史排序与悬浮复验
+
+提交时间按秒级 Git 提交者时间从新到旧排序，排序在过滤完成后、分页前执行。相同秒级时间保留 Git 拓扑顺序。提交图读取真实完整父对象 ID，在时钟偏差使父提交排在子提交上方时依旧连接对应行。提交标题、引用和哈希上取消悬浮提示，完整提交信息仍可通过选中行查看。此前的拓扑优先顺序会成组输出不同分支上的提交。[Git 提交排序规则](https://git-scm.com/docs/git-log#_commit_ordering)
+
+Windows release 用分支时间交错且含三父合并的真实仓库校验顺序、行悬浮和父子连接，并逐条对照 Git CLI。20,050 条真实提交校验跨页排序和深页加载。首屏 754.0 ms，深页 678.2 ms，最高 10 个可见提交行 DOM。G5、原六处滚轮以及 7 项前端、11 项 Rust 测试通过。轻量排序索引有 32 MiB 上限，超出时引导收窄范围。
+
+[提交历史截图](../../runtime/artifacts/git-ux/chronology/history.png) · [Git CLI 样本](../../runtime/artifacts/git-ux/chronology/git-cli.txt)
