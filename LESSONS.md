@@ -1,5 +1,9 @@
 # BambooLeaf 已验证教训
 
+## NSIS hook 的语言标识和源码编码需要在实际打包顺序中验证
+
+Tauri 的 installer hook 在语言宏定义之前引入；直接使用尚未定义的语言常量会让中文 LangString 编译到错误的语言，生成空白页面。使用明确的 NSIS 语言 ID，并为中文 hook 保存 UTF-8 BOM；检查编译警告并核对实际安装窗口的控件文本。[安装 hook](src-tauri/installer-hooks.nsh)
+
 ## 普通目录样本须放在源码 Git 工作树之外
 
 M0 首次桌面测试把普通目录样本放在被 Git 忽略的 `runtime/fixtures/`，原生窗口成功打开目录，Git 仍找到了祖先仓库。改用 Windows 临时目录后，`git rev-parse --is-inside-work-tree` 对普通样本以 128 退出，独立 Git 样本仍输出真实暂存和未跟踪状态。以后同时验证两类目录时，先用 CLI 核对样本是否属于任何工作树。[M0 样本生成脚本](scripts/new-m0-fixtures.ps1)

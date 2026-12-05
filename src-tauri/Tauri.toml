@@ -35,6 +35,8 @@ freezePrototype = false
 useLocalToolsDir = true
 active = true
 targets = ["nsis"]
+# Show the product brand in the NSIS installer footer.
+copyright = "BambooLeaf"
 # Embed the product artwork in the Windows executable.
 icon = ["icons/icon.ico"]
 
