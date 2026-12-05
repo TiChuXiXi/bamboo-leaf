@@ -32,3 +32,54 @@
 - Windows release 与 `scripts/test-git-ux-desktop.mjs g4` 通过。专用窗口只有本地配置，真实添加、编辑地址、重命名及删除后均用 Git CLI 核对。移除 origin 前确认框列出关联的本地分支，删除后 bare remote 上的所有 refs 和 OID 与操作前一致；同步会显示无远程状态。
 - 多地址及独立推送地址为只读，取消操作后逐项配置与操作前一致。界面隐藏了隔离样本中的 URL 凭据。分支删除和带租约强推由具体目标分支进入，拉取策略位于拉取窗口。
 - 远程配置、多地址及同步入口截图位于 `runtime/artifacts/git-ux/g4/`。
+
+## G5 · 回归与逐项验收
+
+环境为 Windows 11 x64 build 26300、Intel Core i9-12900、31.7 GiB RAM、系统 WebView2、Git for Windows 2.49.0.windows.1。使用 Windows release、系统临时工作树、bare remote、第二个 clone 及 M3 压力仓库。桌面回归的应用设置与 WebView2 配置均隔离。
+
+| 编号 | 结果 | 实测证据 |
+| --- | --- | --- |
+| GUX-01 | 通过 | G1/G5 验证新版横跨布局、调高及最大化/恢复，720×680 下无全局横向滚动，打开历史不改变活动文件。 |
+| GUX-02 | 通过 | G1/G3 核对本地分支、按远程和斜杠层级组织的分支、标签与远程 HEAD 别名。筛选 feature/editor 时 CLI 仍显示实际分支 main。 |
+| GUX-03 | 通过 | G0/G1 在同仓库及同范围对照完整 OID 顺序与真实父节点。分支筛选呈线性，三父合并图显示多条轨道。M3 检查真实连续分页和深页定位，图模型测试检查页边界及被筛掉的父节点。 |
+| GUX-04 | 通过 | G1/M3 核对日期时间、作者、引用、短编号与详情完整编号。文件列表和提交元数据可独立调节。合并可切父版本，双击实际变更打开对应 Diff。复制入口使用完整 OID。 |
+| GUX-05 | 通过 | G1 联合使用作者、起止日期、路径、说明并与同条件 CLI 比对。清除后恢复结果。M3 验证跟随重命名、哈希定位和空结果，G5 复开项目验证筛选展开状态。 |
+| GUX-06 | 通过 | G2 勾选后 Index 未写入。确认期间同文件发生外部修改时拒绝旧候选，HEAD 与 Index 前后核对一致。重新确认只提交本次所选路径。 |
+| GUX-07 | 通过 | G2 对照已有未选暂存、同文件混合暂存、未选新文件和未保存缓冲。M2/M4 检查两类 Diff、整文件暂存及按块暂存、取消暂存。 |
+| GUX-08 | 通过 | G3 搜索并真实切换 feature/editor、回到 main，再为无关联的新分支设置跟踪关系。G5 通过分支菜单浏览历史，CLI 仍显示 main。 |
+| GUX-09 | 通过 | G3/G5 在 bare remote 与两个工作树验证明确目标的获取、拉取和推送，另测无远程、未关联、分叉和未提交文件。M4 验证真实冲突、回环 HTTP 认证失败及取消。 |
+| GUX-10 | 通过 | G2 校验提交成功且推送失败后本地提交仍在。G3 在拒绝非快进拉取和推送后核对本地与服务器 OID。M4 验证过期租约被拒及冲突继续/中止。 |
+| GUX-11 | 通过 | G4/G5 核对远程真实增、改、重命名与删。复杂地址配置逐项保留，凭据不显示。删除本地配置后重新核对 bare remote 的所有 refs 和 OID。 |
+| GUX-12 | 通过 | 分支、提交、临时保存、版本标签和冲突均有各自入口。G3 核对独立同步与 Git 菜单，M4 验证原生高级操作。 |
+| GUX-13 | 通过 | Windows 截图核对「获取远程信息」「拉取更新」「推送提交」等文案。Rebase 和带租约操作保留在明确的专业上下文。 |
+| GUX-14 | 通过 | G5 通过 Ctrl+K、停靠和筛选恢复。M2～M5 通过 Diff、Blame、审阅、三方冲突、主题、普通目录及 release 退出回归。加载沿用现有主题与局部 Loading。 |
+| GUX-15 | 通过 | M3 压力样本包含 20,050 条真实提交和 5,000 个受跟踪文件。首屏、续页、深页和实际 WebView2 进程数据见下表。 |
+| GUX-16 | 通过 | G5 同一隔离样本中完成选择跟踪文件和明确选中的新增文件 → Diff → 本地提交 → 推送 → 第二个 clone 提交 → 获取 → 拉取 → 分支浏览 → 远程配置。 |
+
+### 运行结果
+
+- [原始日志](../../runtime/artifacts/git-ux/g5/test-results.txt) · [压力样本 JSON](../../runtime/artifacts/git-ux/g5/performance.json)。`project.ps1 check` 通过，`project.ps1 test` 通过 6 项前端与 11 项 Rust 测试，`project.ps1 build` 成功生成 [Windows release](../../runtime/cargo-target/release/BambooLeaf.exe)。
+- Windows 桌面回归运行 `test-git-ux-desktop.mjs g2/g3/g5` 与原 M2～M5 脚本。G4 配置增删改也在 G5 闭环复验。测试脚本各自使用隔离的应用设置目录，避免并行写入同一份最近项目索引。
+- [G5 日常闭环 CLI](../../runtime/artifacts/git-ux/g5/daily-cli.txt) · [真实提交顺序及父节点](../../runtime/artifacts/git-ux/g5/git-cli.txt) · [同步与分叉 CLI](../../runtime/artifacts/git-ux/g3/sync-cli.txt)
+
+### 轻量性能采样
+
+| 20,050 条真实提交压力工作区 | 实测 |
+| --- | --- |
+| 首批历史渲染 | 576.0 ms |
+| 跳转到第 20,000 条 | 493.4 ms |
+| 深页时列表内实际 DOM 行 | 10 |
+| 单压力工作区含 WebView2 私有工作集 | 238.5 MiB |
+| 三项目进程树去重后的私有工作集 | 701.2 MiB |
+
+采样覆盖真实 Windows 交互与应用进程树。与 [M3 记录](M3.md)的宿主及 WebView2 条件有差异，首屏和深页响应低于原记录，私有工作集高于原记录的 185.6/511.5 MiB，两项均在本轮适用的 500 MB/1 GB 预算内。完整的安装、长时和实机验收延续 [M6](M6.md) 的口径。
+
+### 截图
+
+- [改造前工作台](../../runtime/artifacts/git-ux/g0/history.png) · [改造后工作台 1920×1032](../../runtime/artifacts/git-ux/g5/workbench-1920.png) · [窄窗口](../../runtime/artifacts/git-ux/g5/history-narrow.png)
+- [真实拓扑与详情](../../runtime/artifacts/git-ux/g5/history.png) · [组合筛选](../../runtime/artifacts/git-ux/g5/history-filters.png)
+- [按文件提交](../../runtime/artifacts/git-ux/g2/ordinary-commit.png) · [专业暂存](../../runtime/artifacts/git-ux/g2/professional-index.png)
+- [分支选择器](../../runtime/artifacts/git-ux/g3/branch-selector.png) · [同步菜单](../../runtime/artifacts/git-ux/g3/sync-menu.png) · [Git 菜单](../../runtime/artifacts/git-ux/g3/git-menu.png)
+- [远程仓库设置](../../runtime/artifacts/git-ux/g5/remote-settings.png) · [多地址与凭据遮盖](../../runtime/artifacts/git-ux/g5/remote-multiple-urls.png)
+
+复杂暂存及可能修改候选树的提交钩子通过专业暂存模式继续处理。多地址和独立推送地址可在远程配置中查看，编辑时保留原配置。命令语义依据 [Git log](https://git-scm.com/docs/git-log)、[Git commit](https://git-scm.com/docs/git-commit)、[Git pull](https://git-scm.com/docs/git-pull)和 [Git remote](https://git-scm.com/docs/git-remote)。

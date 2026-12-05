@@ -32,4 +32,12 @@ M4 的二进制冲突用例最初通过 `update-index --cacheinfo` 写入精确�
 
 UI 重构回归在切到统一 Diff 后立即切走标签，回到原标签时意外恢复为双栏。切换模式会先释放旧 CodeMirror 视图，再异步挂载新视图。把布局模式和编码等偏好保存到标签，仅在视图存在时读取滚动位置。用快速切换用例覆盖释放与重建之间的时序。 [Diff 实现](src/GitDiff.vue) · [桌面专项](scripts/test-ui-redesign.mjs)
 
+## 提交确认要重验实际 Git 树
+
+同一文件在确认期间可以被外部程序再次修改，同时保持同一条 porcelain 状态。普通模式预先生成候选树，并在真实 Index 锁内用所选路径重新生成和比对。桌面测试用真实文件修改证明拒绝过期候选且保留 Index。[GUX-06、07](docs/acceptance/GIT_UX.md)
+
+## 推送拒绝状态读取机器输出
+
+Git 2.49 的 `push --porcelain` 在 stdout 的 ref 状态行报告 non-fast-forward，stderr 可能只有人类提示。按实际状态行区分拒绝、租约变化及一般远程失败，就能显示真实结果而不记入远程地址。[G3 验证](docs/acceptance/GIT_UX.md#g3--分支与同步)
+
 以后按读者会搜索的模块、场景或故障现象记录：触发条件 → 实际后果 → 已核实原因 → 下次应做的检查 → 任务/测试证据链接。同一原因追加到原记录；需求变化归入[跨任务决定](.project-memory/memory.md)及对应任务。

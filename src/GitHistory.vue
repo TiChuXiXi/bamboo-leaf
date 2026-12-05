@@ -17,7 +17,7 @@ import { diagnostics } from './appearance-client'
 import type { Activity } from './appearance-client'
 
 // The details region may override the palette of its neighboring history list.
-const props = defineProps<{ repo: string; repositoryRoot?: string; branch?: string | null; opened: boolean; generation: number; paletteVersion: string; target?: FileHistoryTarget; navigation?: HistoryNavigation; detailsStyle?: Record<string, string> }>()
+const props = defineProps<{ repo: string; repositoryRoot?: string; remotes?: string[]; branch?: string | null; opened: boolean; generation: number; paletteVersion: string; target?: FileHistoryTarget; navigation?: HistoryNavigation; detailsStyle?: Record<string, string> }>()
 const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; refMenu: [reference: string, event: MouseEvent]; manage: [oid: string, operation?: 'cherry_pick' | 'revert' | 'tags'] }>()
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
@@ -82,9 +82,10 @@ const referenceTree = computed<TreeOption[]>(() => {
       insertTreeLeaf(tags, 'tags', parts.slice(0, -1), leaf)
       tagCount++
     } else if (kind === 'remotes') {
-      const remote = parts[0] ?? ''
+      const short = parts.join('/')
+      const remote = props.remotes?.filter(name => short.startsWith(name + '/')).sort((a, b) => b.length - a.length)[0] ?? parts[0] ?? ''
       const group = remotes.get(remote) ?? { rows: [], count: 0 }
-      insertTreeLeaf(group.rows, 'remote/' + remote, parts.slice(1, -1), leaf)
+      insertTreeLeaf(group.rows, 'remote/' + remote, short.slice(remote.length + 1).split('/').slice(0, -1), leaf)
       group.count++
       remotes.set(remote, group)
     }
@@ -148,6 +149,16 @@ function locateCurrent() {
   reference.value = currentRef.value
   const parts = props.branch?.split('/').slice(0, -1) ?? []
   expandedRefs.value = [...new Set([...expandedRefs.value, 'local', ...parts.map((_, i) => 'local/' + parts.slice(0, i + 1).join('/'))])]
+}
+
+/** Shows the commit timestamp in the user's local timezone, matching the date filters. */
+const localDayAndTime = new Intl.DateTimeFormat('sv-SE', {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+/** Formats a native Git timestamp. Falls back to the original timestamp if it cannot be parsed. */
+function logTime(value: string) {
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.valueOf()) ? value : localDayAndTime.format(parsed)
 }
 
 /** Renders a compact ref label with its full name and independent live-branch marker. */
@@ -274,13 +285,14 @@ async function loadPage(offset: number, replace: boolean) {
   failure.value = ''
   if (replace) {
     snapshot = null
+    nextPage.value = null
     // Keep the currently displayed page until the replacement request succeeds.
   }
   try {
     const result = await historyRead(props.repo, 'log', {
       reference: reference.value, exclude: excludedRef.value, offset, stamp: snapshot,
       author: writer.value.trim(), text: search.value.trim(), since: since.value.trim(), until: until.value.trim(),
-      path: fileFilter.value.trim(), follow: follow.value && followAllowed.value,
+      path: fileFilter.value, follow: follow.value && followAllowed.value,
     })
     if (id !== logRequest) return
     snapshot = result.stamp
@@ -294,13 +306,11 @@ async function loadPage(offset: number, replace: boolean) {
     }
     rows.value = [...rows.value, ...result.rows]
     pathLimited.value = result.pathLimited
-    if (sparse.value || result.pathLimited) {
-      const known = new Set(rows.value.map(row => row.oid))
-      graph = createGraph()
-      graphRows.value = rows.value.map(row => graph.append(row, known))
-    } else {
-      graphRows.value = [...graphRows.value, ...result.rows.map(row => graph.append(row))]
-    }
+    // A sparse page can continue a direct parent on the next page without relabeling existing rows.
+    // More distant parents retain a boundary rather than implying a direct link across hidden commits.
+    const known = sparse.value || result.pathLimited ? new Set(result.rows.map(row => row.oid)) : undefined
+    if (result.nextOid) known?.add(result.nextOid)
+    graphRows.value = [...graphRows.value, ...result.rows.map(row => graph.append(row, known))]
     references.value = result.references
     nextPage.value = result.next
     if (replace && !positionalHint.value && !rows.value.some(row => row.oid === selected.value)) {
@@ -334,8 +344,12 @@ function queueReload() {
   logRequest++
   cancelHistory('log')
   if (queryTimer) clearTimeout(queryTimer)
+  queryTimer = undefined
   if (!props.opened) { reloadOnOpen = true; return }
-  queryTimer = setTimeout(() => { void loadPage(0, true) }, 150)
+  queryTimer = setTimeout(() => {
+    queryTimer = undefined
+    void loadPage(0, true)
+  }, 150)
 }
 
 /** Reads the requested commit or merge parent. Highlights the exact selection even outside the loaded page. */
@@ -425,7 +439,7 @@ async function copyHash(oid = selected.value) {
 /** Moves the list when a page boundary is reached. The next segment starts with a fresh graph frontier. */
 function loadNext() {
   const offset = nextPage.value
-  if (loading.value || offset === null) return
+  if (queryTimer || loading.value || offset === null) return
   void loadPage(offset, rows.value.length >= 8192)
 }
 
@@ -521,6 +535,7 @@ watch(() => props.opened, opened => {
   ++logRequest
   ++activityRequest
   if (queryTimer) clearTimeout(queryTimer)
+  queryTimer = undefined
   cancelHistory('log')
   loading.value = false
 })
@@ -605,7 +620,7 @@ onBeforeUnmount(() => {
         <NButton size="tiny" quaternary aria-label="关闭历史" @click="emit('close')"><NIcon :component="X" /></NButton>
       </div>
     </div>
-    <div v-if="filtersShown || filterCount" class="history-toolbar history-filters">
+    <div v-if="filtersShown" class="history-toolbar history-filters">
       <NInput v-model:value="writer" size="tiny" clearable placeholder="作者" />
       <NInput v-model:value="since" size="tiny" clearable placeholder="起始日期 (YYYY-MM-DD)" />
       <NInput v-model:value="until" size="tiny" clearable placeholder="截止日期 (YYYY-MM-DD)" />
@@ -625,7 +640,9 @@ onBeforeUnmount(() => {
       <NButton size="tiny" :disabled="!left || !right" @click="compare">比较</NButton>
     </div>
     <div v-if="excludedRef" class="history-toolbar side-note">比较 {{ reference }} 与 {{ excludedRef }}，显示前者独有的提交</div>
-    <NAlert v-if="failure" type="warning">{{ failure }}</NAlert>
+    <NAlert v-if="failure" type="warning">
+      {{ failure }} <NButton size="tiny" quaternary @click="queueReload">重新读取</NButton>
+    </NAlert>
     <div v-if="activityVisible" class="history-activity" aria-label="Git 操作日志">
       <NAlert v-if="activityError" type="warning">暂时无法读取操作日志。</NAlert>
       <p v-else-if="activity && !activity.length" class="side-note">本窗口暂无 Git 操作。</p>
@@ -662,7 +679,7 @@ onBeforeUnmount(() => {
                   :data-commit="row.oid" :aria-pressed="row.oid === selected" :style="{ height: ROW_HEIGHT + 'px' }"
                   @click="selectRow(row)" @keydown.enter.self="selectRow(row)" @keydown.space.self.prevent="selectRow(row)"
                   @contextmenu.prevent="showCommitMenu($event, row)">
-                  <time :datetime="row.date" :title="row.date">{{ row.date.replace('T', ' ').slice(0, 16) }}</time>
+                  <time :datetime="row.date" :title="row.date">{{ logTime(row.date) }}</time>
                   <span aria-hidden="true" />
                   <span class="history-subject">
                     <NTooltip :delay="600"><template #trigger><span class="file-name">{{ row.subject }}</span></template>{{ row.subject }}</NTooltip>
@@ -693,7 +710,8 @@ onBeforeUnmount(() => {
           <NInputNumber v-model:value="rowNumber" size="tiny" :min="1" :show-button="false" placeholder="记录序号" />
           <NButton size="tiny" quaternary :disabled="!rowNumber || loading" @click="gotoRow">跳转</NButton>
           <BlLoading v-if="loading" size="small" />
-          <span v-if="sparse || pathLimited || pageStart" class="side-note">虚线表示范围外的父提交</span>
+          <span v-if="pathLimited && !fileFilter" class="side-note">仅显示已打开目录内的提交</span>
+          <span v-if="sparse || pathLimited || pageStart" class="side-note">虚线表示当前筛选或分页范围外的父提交</span>
         </div>
       </div>
       <aside class="history-details" :style="detailsStyle" aria-label="提交详情">

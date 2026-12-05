@@ -1,7 +1,7 @@
 // Capture the BambooLeaf Git workflow against an isolated real Git worktree, bare remote and second clone.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -133,6 +133,14 @@ async function verifyHistory(page, data) {
     return Math.abs(dock.left - split.left) < 2
   })()`), true)
   await waitText(page, 'editor')
+  if (phase === 'g5') {
+    const height = await page.evaluate('document.querySelector(".history-dock").getBoundingClientRect().height')
+    await page.evaluate('document.querySelector(".history-resizer").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))')
+    await until('history dock resized', () => page.evaluate('document.querySelector(".history-dock").getBoundingClientRect().height > ' + height))
+    await click(page, '最大化')
+    await until('history dock maximized', () => page.evaluate('!!document.querySelector(".history-maximized")'))
+    await click(page, '还原')
+  }
   await select(page, 'button[aria-label="筛选"]')
   await input(page, 'input[placeholder="作者"]', 'Git UX Tester')
   await input(page, 'input[placeholder="起始日期 (YYYY-MM-DD)"]', '2000-01-01')
@@ -157,9 +165,18 @@ async function verifyHistory(page, data) {
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
 }
 
-/** Toggles a visible file checkbox without invoking any Git staging action. */
-async function checkFile(page, label) {
-  await select(page, '.git-panel [aria-label=' + JSON.stringify(label) + ']')
+/** Sets one visible file checkbox to the intended state without invoking Git staging. */
+async function checkFile(page, label, checked = true) {
+  const selector = '.git-panel [aria-label=' + JSON.stringify(label) + ']'
+  await until(label + ' selection', () => page.evaluate(`(() => {
+    const checkbox = document.querySelector(${JSON.stringify(selector)})
+    if (!checkbox || !checkbox.getClientRects().length) return false
+    const active = checkbox.getAttribute('aria-checked') === 'true' || checkbox.classList.contains('n-checkbox--checked')
+    if (active === ${checked}) return true
+    if (checkbox.getAttribute('aria-disabled') === 'true' || checkbox.classList.contains('n-checkbox--disabled')) return false
+    checkbox.click()
+    return false
+  })()`))
 }
 
 /** Verifies both commit modes, exact candidate verification and an unchanged editor buffer. */
@@ -225,6 +242,23 @@ async function verifyCommit(page, data) {
   assert.equal(await git(local, 'diff', '--name-only'), 'src/editor.txt')
   assert.equal(await git(local, 'ls-files', '--others', '--exclude-standard'), 'scratch.txt')
   await clickMenu(page, 'button[aria-label="更多变更操作"]', '按文件选择提交')
+  // Clear the unrelated working change even when ordinary mode restored it from the earlier trial.
+  await checkFile(page, '变更文件 src/editor.txt', false)
+  await waitText(page, '本次提交 0 个文件')
+  // Redirect only this fixture's push URL to a missing local repository and verify partial success.
+  const originalRemoteTip = await git(data.remote, 'rev-parse', 'refs/heads/main')
+  await git(local, 'remote', 'set-url', '--push', 'origin', join(data.profile, 'unavailable.git'))
+  await writeFile(join(local, 'publish.txt'), 'commit survives a rejected delivery\n')
+  await checkFile(page, '未纳入版本管理 publish.txt')
+  await input(page, 'input[placeholder="提交说明"]', 'Commit survives an unavailable remote')
+  await click(page, '提交并推送', '.git-commit-actions button')
+  await waitText(page, '推送到：origin/main')
+  await click(page, '确认')
+  await until('local commit retained after remote failure', () => page.evaluate(
+    'document.body.innerText.includes("已提交 ") && document.body.innerText.includes("Git 远程操作失败")'
+  ))
+  assert.equal(await git(local, 'show', '--format=', '--name-only', 'HEAD'), 'publish.txt')
+  assert.equal(await git(data.remote, 'rev-parse', 'refs/heads/main'), originalRemoteTip)
   // Prove the draft stayed local, then dispose of the test buffer so the fixture can close normally.
   await select(page, 'button[aria-label="关闭 notes.txt"]')
   await waitText(page, '放弃 notes.txt 的未保存修改')
@@ -401,6 +435,81 @@ async function verifyRemotes(page, data) {
   await click(page, '关闭', '.git-task-actions button')
 }
 
+/** Runs the everyday file-to-remote cycle entirely through the redesigned desktop controls. */
+async function verifyDaily(page, data) {
+  const { local, remote, peer } = data
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1032, deviceScaleFactor: 1, mobile: false })
+  await clickMenu(page, 'button[aria-label="Git 菜单"]', '版本历史')
+  await until('all branches restored', async () => (await visibleCommits(page)).length === 5)
+  // Dispatch the real shortcut in the release renderer and verify the change pane opened.
+  await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 })
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 })
+  await waitText(page, '未纳入版本管理')
+  await writeFile(join(local, 'share.txt'), 'selected new file\n')
+  await checkFile(page, '变更文件 notes.txt')
+  await checkFile(page, '未纳入版本管理 share.txt')
+  await until('open ordinary change comparison', () => page.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.git-file')).find(el => el.textContent.includes('notes.txt'))
+    if (!button) return false
+    button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+  await until('editor shows actual change', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("edited notes")'))
+  await input(page, 'input[placeholder="提交说明"]', 'Publish the reviewed workspace changes')
+  await until('submission choices enabled', () => page.evaluate(
+    '[...document.querySelectorAll(".git-commit-actions button")].every(button => !button.disabled)'
+  ))
+  await capture(page, 'workbench-1920')
+  await click(page, '提交', '.git-commit-actions button')
+  await waitText(page, '候选内容编号')
+  await click(page, '确认')
+  await waitText(page, '已提交 ')
+  const localTip = await git(local, 'rev-parse', 'HEAD')
+  assert.deepEqual((await git(local, 'show', '--format=', '--name-only', 'HEAD')).split(/\r?\n/), ['notes.txt', 'share.txt'])
+  assert.equal(await git(local, 'ls-files', '--others', '--exclude-standard'), 'scratch.txt')
+  await clickMenu(page, 'button[aria-label="同步"]', '推送提交')
+  await click(page, '推送提交', '.git-task-actions button')
+  await click(page, '确认')
+  await waitText(page, '推送成功')
+  assert.equal(await git(remote, 'rev-parse', 'refs/heads/main'), localTip)
+  await click(page, '关闭', '.git-task-actions button')
+
+  await git(peer, 'config', 'user.name', 'Git UX Peer')
+  await git(peer, 'config', 'user.email', 'git-ux-peer@example.invalid')
+  await git(peer, 'config', 'commit.gpgsign', 'false')
+  await git(peer, 'pull', '-q', '--ff-only')
+  await writeFile(join(peer, 'reply.txt'), 'change from the second clone\n')
+  await git(peer, 'add', 'reply.txt')
+  await git(peer, 'commit', '-qm', 'Reply from second clone')
+  await git(peer, 'push', '-q')
+  await clickMenu(page, 'button[aria-label="同步"]', '获取远程信息')
+  await click(page, '获取远程信息', '.git-task-actions button')
+  const peerTip = await git(peer, 'rev-parse', 'HEAD')
+  await until('fetch updated only the remote tracking reference', async () => await git(local, 'rev-parse', 'origin/main') === peerTip)
+  assert.equal(await git(local, 'rev-parse', 'HEAD'), localTip)
+  await click(page, '关闭', '.git-task-actions button')
+  await clickMenu(page, 'button[aria-label="同步"]', '拉取更新')
+  await waitText(page, '先处理未保存或未提交的改动')
+  // This scratch file belongs to the fixture. Removing it makes the worktree clean for pull.
+  await unlink(join(local, 'scratch.txt'))
+  await click(page, '拉取更新', '.git-task-actions button')
+  await click(page, '确认')
+  await until('pulled the second clone commit', async () => await git(local, 'rev-parse', 'HEAD') === peerTip)
+  await click(page, '关闭', '.git-task-actions button')
+  await select(page, 'button[aria-label="选择分支"]')
+  await input(page, 'input[placeholder="搜索本地或远程分支"]', 'feature/editor')
+  await click(page, 'feature/editor', '.branch-picker .n-tree-node-content__text')
+  await clickMenu(page, '.branch-picker button[aria-label="所选分支操作"]', '查看分支历史')
+  await until('browsed feature history', async () => (await visibleCommits(page)).length === 2)
+  assert.equal(await git(local, 'branch', '--show-current'), 'main')
+  await verifyRemotes(page, data)
+  await writeFile(join(output, 'daily-cli.txt'), [
+    'Submitted paths: notes.txt, share.txt', 'Unselected scratch.txt remained untracked before pull.',
+    'Pushed local tip: ' + localTip, 'Fetched and pulled second-clone tip: ' + peerTip,
+    'Branch after browsing: ' + await git(local, 'branch', '--show-current'),
+  ].join('\n') + '\n')
+}
+
 /** Records the unmodified release controls for comparison with the redesigned workbench. */
 async function baseline(page) {
   await select(page, 'button[aria-label="筛选"]')
@@ -424,7 +533,7 @@ async function main() {
   await historyBaseline(page, data)
   if (phase === 'g0') await baseline(page)
   else await verifyHistory(page, data)
-  if (['g2', 'g5'].includes(phase)) {
+  if (phase === 'g2') {
     try { await verifyCommit(page, data) }
     catch (error) {
       await capture(page, 'commit-failure')
@@ -448,7 +557,15 @@ async function main() {
       throw error
     }
   }
+  if (phase === 'g5') await verifyDaily(page, data)
   await close(round)
+  if (phase === 'g5') {
+    const restored = await launch(data.local, 'git-ux-layout-restore', { profile: data.profile })
+    await until('history dock and expanded filters restore', () => restored.page.evaluate(
+      '!!document.querySelector(".git-history")?.getClientRects().length && !!document.querySelector(".history-filters input[placeholder=作者]")',
+    ))
+    await close(restored)
+  }
   console.log(JSON.stringify({ phase, output, merge: data.merge, worktree: data.local }))
 }
 

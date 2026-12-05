@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { launch, native, until, waitText, click, close, cleanup } from './desktop-harness.mjs'
+import { launch, native, until, waitText, click, clickMenu, close, cleanup } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 
@@ -21,7 +21,7 @@ async function git(cwd, ...args) {
 async function rowButton(page, group, path, selector) {
   const expression = '(() => { const h=' + JSON.stringify(group)
     + ', p=' + JSON.stringify(path) + ', s=' + JSON.stringify(selector)
-    + ';const section=[...document.querySelectorAll(".git-group")].find(node=>node.querySelector("h3")?.innerText.startsWith(h+" "));'
+    + ';const section=[...document.querySelectorAll(".git-group")].find(node=>node.querySelector("h3 button")?.innerText.startsWith(h+" "));'
     + 'const row=[...(section?.querySelectorAll(".git-row")??[])].find(node=>node.querySelector(".file-name")?.innerText===p);'
     + 'const control=row?.querySelector(s); if (!control || control.disabled) return false; control.click(); return true })()'
   await until(group + ' ' + path, () => page.evaluate(expression))
@@ -54,10 +54,11 @@ async function exercise() {
   await writeFile(join(project, oldPath), 'WORKING 未暂存\n')
   await writeFile(join(project, newPath), 'NEW 待提交\n')
 
-  const round = await launch(project, 'm2')
+  const round = await launch(project, 'm2', { profile: base })
   const { page } = round
   await until('Git button', () => page.evaluate('!!document.querySelector("button[aria-label=\\"Git 变更\\"]")'))
   await page.evaluate('document.querySelector("button[aria-label=\\"Git 变更\\"]").click()')
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '显示暂存区')
   await waitText(page, '未暂存 1')
   await waitText(page, '已暂存 1')
   await waitText(page, '未跟踪 1')
@@ -85,13 +86,14 @@ async function exercise() {
   await rowButton(page, '未跟踪', newPath, 'button[aria-label=暂存文件]')
   await waitText(page, '已暂存 2')
   await rowButton(page, '已暂存', newPath, '.n-checkbox')
-  await page.evaluate('document.querySelector(".git-panel textarea[placeholder=提交消息]").focus()')
+  await page.evaluate('document.querySelector(".git-panel input[placeholder=提交说明]").focus()')
   await page.send('Input.insertText', { text: 'M2 desktop fixture' })
   await click(page, '提交')
-  await waitText(page, '所选暂存项没有覆盖完整清单')
+  await waitText(page, '请复核全部暂存文件')
   assert.equal(await git(project, 'rev-parse', 'HEAD'), originalHead)
   const prepared = await git(project, '-c', 'core.quotePath=false', 'diff', '--cached', '--name-only')
   assert.deepEqual(prepared.split(/\r?\n/), [oldPath, newPath])
+  await click(page, '正文与提交选项', '.git-panel summary')
   await click(page, '全选暂存')
   await click(page, '提交并推送')
   try {

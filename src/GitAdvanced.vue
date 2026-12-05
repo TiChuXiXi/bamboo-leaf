@@ -80,7 +80,8 @@ function refName(value: string, fromRemote: boolean) { return (fromRemote ? 'ref
 async function reload() {
   const selected = repo.value
   if (selected === null) return
-  if (pane.value !== 'stash' && pane.value !== 'tags') return
+  // Merge and rebase can use a version tag as their explicit source.
+  if (!['stash', 'tags', 'merge', 'rebase'].includes(pane.value)) return
   if (loading.value || action.value) { reloadPending = true; return }
   reloadPending = false
   const id = ++generation

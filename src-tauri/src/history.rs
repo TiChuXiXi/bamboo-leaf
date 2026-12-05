@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 const LIMIT: u64 = 4 * 1024 * 1024;
 const PAGE: usize = 128;
-const LOG_FORMAT: &str = "--format=%x1e%H%x00%P%x00%an%x00%aI%x00%D%x00%s";
+const LOG_FORMAT: &str = "--format=%x1e%H%x00%P%x00%an%x00%cI%x00%D%x00%s";
 
 #[derive(Deserialize)]
 #[serde(
@@ -85,6 +85,7 @@ pub struct Page {
     references: Vec<Reference>,
     stamp: String,
     next: Option<usize>,
+    next_oid: Option<String>,
     // The graph needs boundary stubs even when only the window's directory scope filters the log.
     path_limited: bool,
 }
@@ -333,6 +334,40 @@ fn hashes(
     Ok(matched.then_some(commits))
 }
 
+/// Validates an ISO local calendar day before building Git's inclusive day bounds.
+fn calendar_day(value: &str) -> bool {
+    let fields = value.split('-').collect::<Vec<_>>();
+    let [year, month, day] = fields.as_slice() else {
+        return false;
+    };
+    if year.len() != 4
+        || month.len() != 2
+        || day.len() != 2
+        || !fields
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let year = year.parse::<u16>().unwrap_or(0);
+    let month = month.parse::<u8>().unwrap_or(0);
+    let day = day.parse::<u8>().unwrap_or(0);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let length = match month {
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    };
+    year > 0 && day > 0 && day <= length
+}
+
 /// Validates filters and returns one reproducible topology page whose references stayed stable.
 fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, String> {
     let Read::Log {
@@ -357,19 +392,12 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
     {
         return Err("git_history_filter".into());
     }
-    for date in [since, until] {
-        if !date.is_empty()
-            && (date.len() != 10
-                || !date.bytes().enumerate().all(|(i, byte)| {
-                    if i == 4 || i == 7 {
-                        byte == b'-'
-                    } else {
-                        byte.is_ascii_digit()
-                    }
-                }))
-        {
-            return Err("git_history_date".into());
-        }
+    if [since, until]
+        .iter()
+        .any(|date| !date.is_empty() && !calendar_day(date))
+        || !since.is_empty() && !until.is_empty() && since > until
+    {
+        return Err("git_history_date".into());
     }
     if !path.is_empty() && !scoped_path(repo, path)? {
         return Err("path_outside_workspace".into());
@@ -386,8 +414,19 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
         "HEAD" => initial.head.clone(),
         value => Some(resolve(repo, value, cancel)?),
     };
-    if *follow && (path.is_empty() || reference == "all") {
-        return Err("git_history_follow".into());
+    if *follow {
+        if path.is_empty() || reference == "all" || path.ends_with(['/', '\\']) {
+            return Err("git_history_follow".into());
+        }
+        if let Some(oid) = &start {
+            // A deleted file may have no entry at the tip. A known tree is never a single-file history.
+            let name = format!("{oid}:{path}");
+            if run(repo, &["cat-file", "-t", &name], cancel)
+                .is_ok_and(|kind| kind.starts_with(b"tree"))
+            {
+                return Err("git_history_follow".into());
+            }
+        }
     }
     let excluded = exclude
         .as_deref()
@@ -409,6 +448,7 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
             references: initial.names,
             stamp: initial.stamp,
             next: None,
+            next_oid: None,
             path_limited: !path.is_empty() || repo.scope != repo.root,
         });
     }
@@ -493,6 +533,10 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
     let mut result = page(output, offset, initial.names, initial.stamp, follow)?;
     result.path_limited = !path.is_empty();
     if !scope.is_empty() {
+        if follow {
+            // The next raw record can be outside the window after crossing a rename boundary.
+            result.next_oid = None;
+        }
         // Git can follow a rename across the opened directory boundary. Keep older outside paths private.
         result.rows.retain(|row| {
             row.file_path
@@ -544,12 +588,15 @@ fn page(
         rows.push(row);
     }
     let next = (rows.len() > PAGE).then_some(*offset + PAGE);
+    // Advertise the next true commit so sparse graph pages can continue direct edges without reflow.
+    let next_oid = rows.get(PAGE).map(|row| row.oid.clone());
     rows.truncate(PAGE);
     Ok(Page {
         rows,
         references,
         stamp,
         next,
+        next_oid,
         path_limited: false,
     })
 }
@@ -613,7 +660,7 @@ fn detail(
             "--no-show-signature",
             "--decorate=short",
             "--encoding=UTF-8",
-            "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s%x00%B",
+            "--format=%H%x00%P%x00%an%x00%cI%x00%D%x00%s%x00%B",
             oid,
             "--",
         ],

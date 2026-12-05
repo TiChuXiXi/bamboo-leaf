@@ -25,6 +25,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 | 在 Windows 临时目录生成隔离测试样本 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/new-m0-fixtures.ps1` |
 | 在交互式桌面验证原生目录选择与多窗口 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-m0-desktop.ps1` |
 | 在交互式桌面复验 M1 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m1-desktop.mjs` |
+| 复验 Git 专项日常闭环 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-git-ux-desktop.mjs g5` |
 | 在交互式桌面复验 M2 Git 工作流 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m2-desktop.mjs` |
 | 在交互式桌面复验 M3 历史与行归因（含 20,050 个提交） | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m3-desktop.mjs` |
 | 在交互式桌面复验 M4 冲突、高级 Git、远程及按块暂存 | `runtime/node-v22.23.2-win-x64/node.exe scripts/test-m4-desktop.mjs` |
@@ -40,6 +41,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 
 从左侧工具轨切换项目、变更、搜索和历史。Ctrl+P 打开文件名查找，Ctrl+Shift+F 打开项目全文搜索。版本历史支持拖动、收起、最大化和横跨工作区。打开已跟踪文本后，行尾归因可定位到提交，编辑器更多菜单可打开文件历史和逐行归因。
 
-顶栏分支菜单包含同步、合并、变基、Stash、标签和远程管理。变更面板显示真实暂存区与工作区，Diff 标签分别显示两种基线。使用「查看 Git 差异块」暂存或取消暂存单个块，打开冲突文件可比较 Base、当前侧和对方侧。
+在「变更」中勾选文件、双击查看差异，再提交或提交并推送。Ctrl+K 打开提交区。「更多变更操作」可打开暂存区模式和变更审阅。顶栏分支按钮用于选择分支，「同步」用于获取、拉取和推送，Git 菜单提供版本标签、临时保存、冲突恢复及远程仓库设置。「查看 Git 差异块」可暂存或移出单个差异块。
+
+[Git 专项重构验收](docs/acceptance/GIT_UX.md)
 
 [桌面界面重构验收](docs/acceptance/UI_REDESIGN.md) · [协作规范](AGENTS.md) · [任务索引](.project-memory/tasks/index.md)

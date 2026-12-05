@@ -127,9 +127,9 @@ async function approve(page) {
 /** Exercises manual merge resolution through the visible difference and continuation controls. */
 async function mergeWorkflow(round, sample) {
   const { page } = round
-  await clickMenu(page, 'button[aria-label="分支与同步"]', '合并分支')
+  await clickMenu(page, 'button[aria-label="Git 菜单"]', '合并分支')
   await input(page, '.git-advanced-dialog input[placeholder="完整提交 Hash 或选定引用"]', sample.topic)
-  await click(page, '合并', '.git-advanced-dialog button')
+  await click(page, '合并分支', '.git-advanced-dialog button')
   await approve(page)
   await waitText(page, '进行中 · 合并')
   const conflicted = await snapshot(page)
@@ -237,9 +237,10 @@ async function hunkWorkflow(round, sample) {
   const before = await git(repo, 'rev-parse', ':staged-before.txt')
   const started = performance.now()
   await clickSelector(page, 'button[aria-label="Git 变更"]')
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '显示暂存区')
   await until('working tree Diff for the edited file', () => page.evaluate(
     '(() => { const buttons=[...document.querySelectorAll(".git-group .git-file")];'
-    + 'const node=buttons.find(item=>item.closest(".git-group")?.querySelector("h3")?.innerText.startsWith("未暂存 ")'
+    + 'const node=buttons.find(item=>item.closest(".git-group")?.querySelector("h3 button")?.innerText.startsWith("未暂存 ")'
     + '&& item.querySelector(".file-name")?.innerText === ' + JSON.stringify(PATCH) + ');'
     + 'if (!node) return false; node.click(); return true })()',
   ))
@@ -442,7 +443,8 @@ async function localTransport(page) {
 
 try {
   const sample = await fixture()
-  const round = await launch(sample.repo, 'm4')
+  const profile = await mkdtemp(join(tmpdir(), 'bambooleaf-m4-settings-'))
+  const round = await launch(sample.repo, 'm4', { profile })
   const { page } = round
   const merged = await mergeWorkflow(round, sample)
   await integrationWorkflow(page, sample, merged)

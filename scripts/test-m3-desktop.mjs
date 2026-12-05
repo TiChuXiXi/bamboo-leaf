@@ -103,6 +103,16 @@ async function clickSelector(page, selector) {
   ))
 }
 
+/** Opens a historical file through the redesigned list's explicit double-click action. */
+async function openChange(page, text) {
+  await until(text, () => page.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('.history-change')).find(item => item.textContent.trim() === ${JSON.stringify(text)})
+    if (!button || !button.getClientRects().length) return false
+    button.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+}
+
 /** Enters a value through the visible native input and dispatches Vue's browser event path. */
 async function input(page, selector, value) {
   await until(selector, () => page.evaluate(
@@ -128,7 +138,7 @@ async function key(page, name, vk, modifiers = 0) {
 /** Validates the live editor, authors, exact commit jump, merge Diff and rename history. */
 async function workbench(fixture) {
   const { project, root, bob, cara, merge, rename, one } = fixture
-  const round = await launch(project, profile)
+  const round = await launch(project, profile, { profile: await mkdtemp(join(tmpdir(), 'bambooleaf-m3-settings-')) })
   // Exercise all three history columns in the release WebView without changing system display settings.
   await round.page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
   const { page } = round
@@ -148,7 +158,7 @@ async function workbench(fixture) {
     'inline attribution never becomes editable or saved text')
   await clickSelector(page, 'button[aria-label="定位归因提交 ' + cara + '"]')
   await selected(page, cara)
-  await click(page, 'M · ' + OLD, '.history-change')
+  await openChange(page, 'M · ' + OLD)
   await until('concrete historical content', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("Cara third")'))
   assert.equal(await page.evaluate('document.querySelector(".git-diff-host [contenteditable=true]") === null'), true)
   await click(page, '返回当前文件')
@@ -158,7 +168,7 @@ async function workbench(fixture) {
   ))
   await clickSelector(page, '[data-commit="' + rename + '"]')
   await selected(page, rename)
-  await click(page, 'R · ' + OLD + ' → ' + FILE, '.history-change')
+  await openChange(page, 'R · ' + OLD + ' → ' + FILE)
   await until('historical rename left and right', () => page.evaluate(
     'document.querySelector(".git-diff-identities")?.innerText.includes("旧名") && document.querySelector(".git-diff-identities")?.innerText.includes("新名")',
   ))
@@ -166,7 +176,7 @@ async function workbench(fixture) {
   await clickSelector(page, '[data-commit="' + root + '"]')
   await selected(page, root)
   await waitText(page, '根提交 · 空树')
-  await click(page, '查看文件快照')
+  await clickMenu(page, 'button[aria-label="提交操作"]', '查看文件快照')
   await until('historical file is readonly', () => page.evaluate(
     'document.querySelector(".git-diff-host")?.innerText.includes("Original second") && !document.querySelector(".git-diff-host [contenteditable=true]")',
   ))
@@ -179,16 +189,16 @@ async function workbench(fixture) {
   await clickSelector(page, '.history-details .n-select .n-base-selection')
   await click(page, '父提交 2 · ' + one, '.n-base-select-option')
   await waitText(page, 'A · side two.txt')
-  await click(page, '设为左侧')
+  await clickMenu(page, 'button[aria-label="提交操作"]', '设为左侧')
   await clickSelector(page, '[data-commit="' + bob + '"]')
   await selected(page, bob)
-  await click(page, '设为右侧')
+  await clickMenu(page, 'button[aria-label="提交操作"]', '设为右侧')
   await click(page, '比较', '.history-toolbar button')
   await waitText(page, '两版本比较')
   const graphPixels = await page.evaluate('(() => { const c=document.querySelector(".history-canvas"); return c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((value,i)=>i%4===3&&value) })()')
   assert.equal(graphPixels, true)
   await git(project, 'tag', 'm3-watch-tag', merge)
-  await waitText(page, 'tag: m3-watch-tag')
+  await waitText(page, 'm3-watch-tag')
   await clickSelector(page, '.history-toolbar button[aria-label="筛选"]')
   await input(page, '.history-filters input[placeholder="作者"]', 'Bob Fixture')
   await until('actual author filter', () => page.evaluate(
@@ -236,8 +246,8 @@ async function workbench(fixture) {
 
 /** Verifies initial, adjacent and deep virtual history rows and collects complete desktop resources. */
 async function stress(project, active, extra) {
-  const big = await launch(project, profile + '-large')
-  const extraWindow = await launch(extra, profile + '-third')
+  const big = await launch(project, profile + '-large', { profile: await mkdtemp(join(tmpdir(), 'bambooleaf-m3-large-settings-')) })
+  const extraWindow = await launch(extra, profile + '-third', { profile: await mkdtemp(join(tmpdir(), 'bambooleaf-m3-third-settings-')) })
   // Wait for each navigation to settle before opening the next file in the same window.
   // The stress checks below need five intentionally opened tabs in each independent session.
   for (const [page, files] of [

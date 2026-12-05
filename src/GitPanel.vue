@@ -2,8 +2,9 @@
 <script setup lang="ts">
 import BlLoading from './BlLoading.vue'
 import { computed, ref, shallowRef, watch } from 'vue'
+import type { Component } from 'vue'
 import { NAlert, NButton, NCheckbox, NDropdown, NIcon, NInput, NSelect } from 'naive-ui'
-import { ChevronDown, RefreshCw, Search } from '@lucide/vue'
+import { ArrowRight, ChevronDown, Minus, Pencil, Plus, RefreshCw, Search, TriangleAlert } from '@lucide/vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import { advancedLabels } from './git-advanced'
 import { gitError } from './git-workspace'
@@ -71,9 +72,22 @@ const repoOptions = computed(() => repos.value.map(entry => ({
   value: entry.id,
 })))
 const remotes = computed(() => (refs.value?.remotes ?? []).map(name => ({ label: name, value: name })))
+const upstream = computed(() => refs.value?.branches.find(branch => !branch.remote && branch.name === snapshot.value?.branch))
+const pushDestination = computed(() => {
+  const branch = snapshot.value?.branch
+  if (!branch) return null
+  if (upstream.value?.upstreamRemote && upstream.value.upstreamRef) {
+    return { remote: upstream.value.upstreamRemote, target: upstream.value.upstreamRef.slice('refs/heads/'.length), track: false }
+  }
+  return remote.value ? { remote: remote.value, target: branch, track: true } : null
+})
 const commitCount = computed(() => professional.value ? staged.value.length : selectedPaths.value.length)
 const commitMessage = computed(() => [msg.value.trim(), body.value.trim()].filter(Boolean).join('\n\n'))
 const canCommit = computed(() => writable.value && !!commitMessage.value && (commitCount.value > 0 || professional.value && amend.value))
+// Text and an icon distinguish changes in every theme, including custom low-saturation palettes.
+const statusIcons: Record<string, Component | undefined> = {
+  新增: Plus, 删除: Minus, 修改: Pencil, 重命名: ArrowRight, 冲突: TriangleAlert,
+}
 const fileActions = computed(() => [
   { label: '查看差异', key: 'diff' },
   { label: '文件历史', key: 'history', disabled: rowMenu.value?.row.untracked || rowMenu.value?.row.ignored },
@@ -174,8 +188,8 @@ async function commit(push: boolean) {
   const title = push ? '提交并推送' : amendCommit ? '修改上次提交' : '提交'
   const paths = useIndex ? staged.value.map(row => row.path) : [...selectedPaths.value]
   const message = commitMessage.value
-  const pushRemote = remote.value ?? undefined
-  if (push && (!current.branch || (!current.upstream && !pushRemote))) {
+  const destination = push ? pushDestination.value : null
+  if (push && !destination) {
     notice.value = '请选择推送目标。游离版本可以先提交，再切换到本地分支。'
     return
   }
@@ -183,6 +197,7 @@ async function commit(push: boolean) {
     notice.value = '请复核全部暂存文件，或先移出本次不提交的暂存文件。'
     return
   }
+  /** Maps a selected Git path to the corresponding unsaved editor buffer, if present. */
   const isDirty = (path: string) => {
     const projectPath = props.pathFor(path)
     return projectPath !== null && props.dirty.includes(projectPath)
@@ -192,16 +207,19 @@ async function commit(push: boolean) {
   try {
     const version = useIndex ? undefined : await props.git.previewSelection(paths, current.stamp)
     if (repo.value !== selectedRepo || snapshot.value?.stamp !== current.stamp) throw 'git_stale_snapshot'
-    const destination = push ? '\n\n推送到：' + (current.upstream ?? pushRemote + '/' + current.branch) : ''
+    const pushSummary = destination ? '\n\n推送到：' + destination.remote + '/' + destination.target : ''
     const warning = dirty.length ? '\n\n这些文件有未保存内容，本次使用' + (useIndex ? '已暂存的版本' : '磁盘版本') + '：\n' + dirty.join('\n') : ''
     const rewrite = amendCommit ? '\n\n此操作会替换上次提交并改变提交编号。' : ''
     const baseline = version ? '\n\n候选内容编号：' + version.slice(0, 12) : ''
     if (!await props.confirm(title + ' · ' + (chosen.value?.root ?? selectedRepo) + '\n\n' +
-      (paths.join('\n') || '沿用上次提交内容') + baseline + warning + rewrite + destination)) return
+      (paths.join('\n') || '沿用上次提交内容') + baseline + warning + rewrite + pushSummary)) return
     if (repo.value !== selectedRepo || paths.filter(isDirty).join('\0') !== dirty.join('\0')) throw 'git_stale_snapshot'
     const kind = useIndex ? (push ? 'commit_push' : amendCommit ? 'amend' : 'commit')
       : (push ? 'commit_selected_push' : amendCommit ? 'amend_selected' : 'commit_selected')
-    await props.git.run(kind, { paths, message, version, remote: pushRemote, confirmed: true }, current.stamp)
+    await props.git.run(kind, {
+      paths, message, version, remote: destination?.remote, target: destination?.target,
+      options: destination ? { track: destination.track } : undefined, confirmed: true,
+    }, current.stamp)
     if (props.git.lastCommitted.value) {
       msg.value = ''
       body.value = ''
@@ -284,7 +302,10 @@ async function commit(push: boolean) {
               <span class="file-name">{{ row.path.split('/').at(-1) }}</span>
               <small v-if="row.path.includes('/')" class="file-name">{{ row.path.slice(0, row.path.lastIndexOf('/')) }}</small>
             </span>
-            <span class="git-kind" :data-group="group.id">{{ label(row, group.id) }}</span>
+            <span class="git-kind" :data-group="group.id" :data-status="label(row, group.id)">
+              <NIcon v-if="statusIcons[label(row, group.id)]" aria-hidden="true"
+                :component="statusIcons[label(row, group.id)]" />{{ label(row, group.id) }}
+            </span>
             <small v-if="!professional && row.index !== '.' && !row.conflict" class="side-note">已暂存</small>
           </NButton>
           <NButton v-if="professional && (group.id === 'working' || group.id === 'untracked')" quaternary size="tiny" aria-label="暂存文件"
@@ -309,7 +330,7 @@ async function commit(push: boolean) {
         size="small" clearable :options="remotes" placeholder="选择推送目标" aria-label="提交后的推送目标" />
       <div class="git-commit-actions">
         <NButton size="small" type="primary" :disabled="!canCommit" @click="commit(false)">{{ amend ? '修改上次提交' : '提交' }}</NButton>
-        <NButton size="small" :disabled="!canCommit || amend || !snapshot.branch || (!snapshot.upstream && !remote)" @click="commit(true)">提交并推送</NButton>
+        <NButton size="small" :disabled="!canCommit || amend || !pushDestination" @click="commit(true)">提交并推送</NButton>
       </div>
     </div>
     <NDropdown trigger="manual" :options="fileActions" :show="!!rowMenu" :x="rowMenu?.x" :y="rowMenu?.y"

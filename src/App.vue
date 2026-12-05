@@ -1711,7 +1711,9 @@ onBeforeUnmount(() => {
                   <NButton v-if="current.external === 'changed'" size="tiny" @click="overwrite">确认覆盖</NButton>
                 </div>
               </NAlert>
-              <div v-if="!primary && !filePreview" class="editor-empty">选择文件以读取内容</div>
+              <div v-if="!primary && !filePreview" class="editor-empty">
+                {{ gitVisible ? '选择一个变更文件查看差异' : '选择文件以读取内容' }}
+              </div>
               <div v-if="primary" v-show="!filePreview" class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
                   <template #1><EditorPane :tab="primary" :jump="jump" :search-request="current === primary ? fileSearchNonce : undefined" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
@@ -1741,7 +1743,7 @@ onBeforeUnmount(() => {
             </NButton>
           </div>
           <GitHistory v-if="historyOpened" v-show="historyVisible" v-model:filters-shown="historyFiltersShown"
-            :opened="historyVisible" :repo="gitRepo" :repository-root="gitChosen?.root" :branch="gitSnapshot?.branch" :target="historyTarget"
+            :opened="historyVisible" :repo="gitRepo" :repository-root="gitChosen?.root" :remotes="git.refs.value?.remotes" :branch="gitSnapshot?.branch" :target="historyTarget"
             :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :details-style="regions.details"
             :navigation="historyNavigation" @ref-menu="showBranchContext"
             @close="historyVisible = false" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">

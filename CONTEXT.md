@@ -9,6 +9,8 @@
 - **已确认的设计：** 产品规划、总体架构、16 个模块的详细设计、技术选型、分阶段计划和验收标准均以 V1.0 设计为基线。
 - **实际开发。** M0 为 `951edb8`，M1 为 `c391ee8`，M2 为 `cdd71ef`，M3 为 `0fcb7d7`，M4 为 `1b038f1`。M5 接入真实 Git 审阅、可持久化外观、安全预览和本地诊断。查看[启动与构建](README.md)、[任务索引](.project-memory/tasks/index.md)及 [M5 交付报告](docs/acceptance/M5.md)。
 
+2026-12-05 的 [Git 专项重构](.project-memory/tasks/git-ux/context.md)以 [GUX 规范](docs/design/BAMBOOLEAF_GIT_UX_REDESIGN.md)和 [GUX 验收](docs/acceptance/GIT_UX.md)为准。普通提交由 [候选树与 Index 服务](src-tauri/src/git.rs)保护；[历史](src/GitHistory.vue)、[分支选择器](src/GitBranches.vue)、[同步](src/GitSync.vue)与[远程配置](src/GitRemotes.vue)提供各自入口。
+
 ## 领域语言
 
 | 名称、别名 | 项目语义 |
@@ -53,7 +55,7 @@
 
 - **M3 实现入口。** [Git 历史与行归因读取](src-tauri/src/history.rs)、[历史与提交详情](src/GitHistory.vue)、[Canvas 通道与父节点](src/history-graph.ts)、[行归因缓存](src/blame.ts)、[Windows 压力用例](scripts/test-m3-desktop.mjs)及 [M3 实现决定](docs/adr/0004-m3-history.md)。
 
-- **M4 实现入口。** [高级操作与远程保护](src-tauri/src/advanced_git.rs)、[真实冲突阶段与补丁](src-tauri/src/git_resolution.rs)、[高级 Git](src/GitAdvanced.vue)、[三方冲突](src/GitConflict.vue)、[共享 Diff](src/GitDiff.vue)、[Windows 验证](scripts/test-m4-desktop.mjs)及 [M4 实现决定](docs/adr/0005-m4-advanced-git.md)。
+- **M4 实现入口。** [高级操作与远程保护](src-tauri/src/advanced_git.rs)、[真实冲突阶段与补丁](src-tauri/src/git_resolution.rs)、[Git 操作专用窗口](src/GitAdvanced.vue)、[三方冲突](src/GitConflict.vue)、[共享 Diff](src/GitDiff.vue)、[Windows 验证](scripts/test-m4-desktop.mjs)及 [M4 实现决定](docs/adr/0005-m4-advanced-git.md)。
 - **M5 实现入口。** [审阅版本与标记](src-tauri/src/review.rs)、[审阅面板](src/GitReview.vue)、[主题与资源配置](src-tauri/src/appearance.rs)、[主题适配器](src/theme.ts)、[工作台设置](src/AppearanceSettings.vue)、[安全预览](src-tauri/src/preview.rs)、[Windows 验证](scripts/test-m5-desktop.mjs)及 [M5 实现决定](docs/adr/0006-m5-review-appearance.md)。
 
 ## 模块索引

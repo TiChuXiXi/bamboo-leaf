@@ -24,6 +24,15 @@ describe('Git history graph', () => {
     expect(root.edges.map(edge => edge.mode)).toEqual(['before'])
   })
 
+  it('continues an explicitly advertised sparse page boundary without changing preceding rows', () => {
+    const graph = createGraph()
+    const first = graph.append(node('child', ['next', 'hidden']), new Set(['child', 'next']))
+    const second = graph.append(node('next'), new Set(['next']))
+    expect(first.edges.map(edge => edge.mode)).toEqual(['after', 'boundary'])
+    expect(second.edges.map(edge => edge.mode)).toEqual(['before'])
+    expect(first.edges[0]?.to).toBe(second.lane)
+  })
+
   it('ends an excluded parent at the boundary without joining an unrelated next row', () => {
     const graph = createGraph()
     const visible = new Set(['child', 'unrelated'])

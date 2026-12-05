@@ -960,6 +960,9 @@ button { font: inherit; }
 .git-panel .git-group h3 > button { flex: 1; }
 .git-panel .git-row { min-height: 26px; }
 .git-panel .git-row .git-file { height: 26px; }
+.git-panel .git-kind { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.git-panel .git-kind[data-status="新增"] { color: var(--success); }
+.git-panel .git-kind[data-status="冲突"], .git-panel .git-kind[data-status="删除"] { color: var(--warning); }
 .git-panel .git-row .git-file-path { white-space: nowrap; max-width: 100%; }
 .git-panel .git-mutations .git-refs { margin: 0; padding-block: 2px; }
 

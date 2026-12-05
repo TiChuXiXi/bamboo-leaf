@@ -69,6 +69,25 @@ const displayed = computed(() => {
   }))
 })
 
+/** Moves selection through actual search results and opens the current explicit action with Enter. */
+function searchKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    opened.value = false
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    if (!search.value.trim()) return
+    event.preventDefault()
+    const nodes = displayed.value
+    const index = nodes.findIndex(node => node.key === selected.value)
+    const next = index < 0 ? 0 : index + (event.key === 'ArrowDown' ? 1 : -1)
+    const key = nodes[Math.min(nodes.length - 1, Math.max(0, next))]?.key
+    if (typeof key === 'string') selected.value = key
+  } else if (event.key === 'Enter' && mainAction.value && !mainAction.value.disabled) {
+    event.preventDefault()
+    run(mainAction.value.key)
+  }
+}
+
 /** Shows full branch names independently of visual truncation. */
 function renderLabel({ option }: { option: TreeOption }) {
   const branch = typeof option.key === 'string' ? map.value.get(option.key) : undefined
@@ -136,8 +155,9 @@ watch(opened, async value => {
       <template #trigger><strong class="file-name">{{ git.chosen.value?.id || root.replaceAll('\\', '/').split('/').at(-1) || '当前仓库' }} · {{ current ?? '未处于分支' }}</strong></template>
       {{ root }}
     </NTooltip>
-    <NInput v-model:value="search" size="small" clearable placeholder="搜索本地或远程分支" aria-label="搜索本地或远程分支" />
+    <NInput v-model:value="search" size="small" clearable placeholder="搜索本地或远程分支" aria-label="搜索本地或远程分支" @keydown="searchKey" />
     <NTree v-model:expanded-keys="expanded" block-line expand-on-click virtual-scroll class="branch-picker-tree"
+      :style="search.trim() ? { height: 'min(' + (Math.max(1, displayed.length) * 28 + 8) + 'px, 285px, 43vh)' } : undefined"
       :data="displayed" :render-label="renderLabel" :node-props="nodeProps" :selected-keys="selected ? [selected] : []"
       @update:selected-keys="selectBranch" />
     <span v-if="!canCheckout && (dirty || git.snapshot.value?.changes.some(row => !row.ignored))" class="side-note">

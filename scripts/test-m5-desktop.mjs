@@ -94,7 +94,8 @@ async function clickLabel(page, label) {
 async function reviewWorkflow(page, sample) {
   const { root, left, right } = sample
   await waitText(page, '已有编辑.txt')
-  await clickMenu(page, 'button[aria-label="分支与同步"]', '变更审阅')
+  await clickLabel(page, 'Git 变更')
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '变更审阅')
   await status(page, EXISTING, 'unreviewed')
   const started = performance.now()
   await Promise.all([
@@ -269,7 +270,7 @@ async function restore(round, sample, theme) {
     // A personal global theme may have its own background. Only the fixture's project override must be isolated.
     assert.notEqual((await invoke(another, 'workspace_layout')).themeId, themeId)
     assert.equal(await another.evaluate('getComputedStyle(document.querySelector(".files")).getPropertyValue("--region-surface").includes("42%")'), false)
-    assert.equal(await another.evaluate('document.querySelector(\'button[aria-label="分支与同步"]\') === null'), true)
+    assert.equal(await another.evaluate('document.querySelector(\'button[aria-label="选择分支"]\') === null'), true)
     const multipleWindows = await memory(round)
     theme.wallpaper.enabled = false
     await saveTheme(page, theme)
@@ -284,17 +285,18 @@ async function restore(round, sample, theme) {
 let current
 try {
   const sample = await fixture()
+  const profile = await mkdtemp(join(tmpdir(), 'bambooleaf-m5-settings-'))
   // Seed the ordinary workspace through its normal startup and then use the recent-project entry.
-  const ordinary = await launch(sample.sibling, 'm5')
+  const ordinary = await launch(sample.sibling, 'm5', { profile })
   await waitText(ordinary.page, '普通目录')
   await close(ordinary)
-  current = await launch(sample.root, 'm5')
+  current = await launch(sample.root, 'm5', { profile })
   await waitText(current.page, EXISTING)
   const cold = await memory(current)
   const timings = await reviewWorkflow(current.page, sample)
   const theme = await appearanceWorkflow(current)
   await close(current)
-  current = await launch(sample.root, 'm5')
+  current = await launch(sample.root, 'm5', { profile })
   const metrics = await restore(current, sample, theme)
   console.log(JSON.stringify({ ...timings, cold, ...metrics }))
   console.log('PASS settings and project navigation restored, wallpaper layer released and window isolation')
