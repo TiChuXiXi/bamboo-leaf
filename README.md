@@ -14,6 +14,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 inst
 
 ## 启动与验证
 
+统一使用下表的项目脚本构建。Windows release 输出为 `runtime/cargo-target/release/BambooLeaf.exe`，桌面截图和回归日志放在 `runtime/artifacts`。
+
 | 操作 | 命令 |
 | --- | --- |
 | 开发启动 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/project.ps1 dev` |

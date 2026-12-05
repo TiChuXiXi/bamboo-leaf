@@ -60,6 +60,7 @@
 
 ## 5. 记录、验证与接续
 
+- Windows 构建统一使用 `scripts/project.ps1 build`，输出到 `runtime/cargo-target`。如果运行中的 BambooLeaf 锁住程序文件，先处理占用，再使用同一目录构建。截图和验收日志写入 `runtime/artifacts`。
 - 每阶段验收完成后，检查暂存范围与差异，再独立提交该阶段的源码、锁文件和记录。构建产物、本机依赖和缓存保持忽略。任务记录与源代码一并审查，下一阶段以已提交基线继续。
 
 - 会话开始核对意图、阶段与原验收 ID；工作中遇到确认的取舍、范围变化、验证证据、重要失败或阻塞，就地更新。跨任务稳定决定进 [memory.md](.project-memory/memory.md)，模块与实际入口进 [CONTEXT.md](CONTEXT.md)，任务意图/取舍进本任务 context，事实/测试/缺陷/下一步进 progress，可复用且经验证的教训进 [LESSONS.md](LESSONS.md)。移动或结束任务时同步索引。

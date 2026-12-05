@@ -101,7 +101,7 @@ Windows release、1500×900 WebView2、460 个跟踪文件、100 个变更、192
 
 六处列表都完整走完了连续滚轮输入。项目文件树、顶栏分支列表、变更列表、历史分支树和提交列表也验证了滑动途中反向。提交图与行的位置对齐，系统启用减少动态效果时直接滚动。M3 的 20,050 条提交回归通过，深页保持 10 个提交行 DOM，重命名历史、归因、真实三父提交和分页继续通过。类型与格式检查、6 项前端和 11 项 Rust 测试通过。
 
-[前后采样](../../runtime/artifacts/wheel-scroll/measurements.json) · [桌面回归日志](../../runtime/artifacts/wheel-scroll/desktop.txt) · [滚轮测试](../../scripts/test-wheel-desktop.mjs) · [Windows 修复版](../../runtime/wheel-target/release/BambooLeaf-Scroll.exe)
+[前后采样](../../runtime/artifacts/wheel-scroll/measurements.json) · [桌面回归日志](../../runtime/artifacts/wheel-scroll/desktop.txt) · [滚轮测试](../../scripts/test-wheel-desktop.mjs)
 
 ## 2026-12-05 历史排序与悬浮复验
 
@@ -127,4 +127,4 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 
 最终构建通过 G2 文件勾选与暂存区提交、G5 日常 Git、M3 的 20,050 条历史与归因，以及类型检查、7 项前端和 11 项 Rust 测试。G2 在确认期间修改真实工作树，拒绝过期候选，并保留了编辑器草稿。M3 首批 764.6 ms，跳至第 20,000 条约 669.6 ms，最高保留 10 个提交行 DOM。
 
-[回归日志](../../runtime/artifacts/workbench-scroll/desktop-tests.txt) · [滚动采样与尺寸记录](../../runtime/artifacts/workbench-scroll/measurements.json) · [自动保存记录](../../runtime/artifacts/workbench-scroll/autosave.json) · [滚轮与布局复验脚本](../../scripts/test-wheel-desktop.mjs) · [自动保存复验脚本](../../scripts/test-autosave-desktop.mjs) · [Windows 版本](../../runtime/final-workbench-target/release/BambooLeaf-Updated.exe)
+[回归日志](../../runtime/artifacts/workbench-scroll/desktop-tests.txt) · [滚动采样与尺寸记录](../../runtime/artifacts/workbench-scroll/measurements.json) · [自动保存记录](../../runtime/artifacts/workbench-scroll/autosave.json) · [滚轮与布局复验脚本](../../scripts/test-wheel-desktop.mjs) · [自动保存复验脚本](../../scripts/test-autosave-desktop.mjs) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
