@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // Mount one active CodeMirror view for this pane; inactive tabs retain their EditorState.
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Decoration, EditorView } from '@codemirror/view'
+import { EditorView } from '@codemirror/view'
 import { openSearchPanel } from '@codemirror/search'
-import { Facet, StateEffect, StateField } from '@codemirror/state'
+import { Facet, StateEffect } from '@codemirror/state'
+import { commitCaption, inlineCommit } from './editor-commit'
 import type { BlameCaption } from './blame'
 import type { DocumentTab } from './documents'
 import type { EditorState } from '@codemirror/state'
@@ -15,7 +16,6 @@ const props = defineProps<{
   /** A new toolbar request opens the search bar on the focused editor pane. */
   searchRequest?: number
   blame?: BlameCaption
-  blameHover?: () => Promise<string | undefined>
 }>()
 const emit = defineEmits<{
   update: [tab: DocumentTab, state: EditorState]
@@ -28,63 +28,16 @@ let view: EditorView | undefined
 let owner: DocumentTab | undefined
 let languageRequest = 0
 const paneKeys = Facet.define<boolean>()
-const blameChange = StateEffect.define<BlameCaption | undefined>()
-
-const blameField = StateField.define({
-  /** Starts with no inline attribution in a newly configured editor state. */
-  create: () => Decoration.none,
-  /** Adds a line attribute for CSS to display outside of CodeMirror's editable content. */
-  update(value, transaction) {
-    let current = transaction.docChanged ? Decoration.none : value
-    for (const effect of transaction.effects) {
-      if (!effect.is(blameChange)) continue
-      const caption = effect.value
-      current = caption && caption.line <= transaction.state.doc.lines
-        ? Decoration.set([Decoration.line({ attributes: {
-          'data-blame': caption.text,
-          'data-blame-id': caption.entry?.oid ?? '',
-          'title': caption.title,
-        } }).range(transaction.state.doc.line(caption.line).from)])
-        : Decoration.none
-    }
-    return current
-  },
-  provide: field => EditorView.decorations.from(field),
-})
-
-/** Returns the rendered attribution line if the pointer is past the actual editable text. */
-function annotationAt(event: MouseEvent, instance: EditorView) {
-  const element = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-blame-id]') : null
-  const caption = props.blame
-  if (!element || !caption?.entry?.oid || element.dataset.blameId !== caption.entry.oid || caption.line > instance.state.doc.lines) return
-  const end = instance.coordsAtPos(instance.state.doc.line(caption.line).to, -1)
-  if (end && event.clientX >= end.right + 6) return element
+/** Opens the commit requested by this pane's Alt-click layer. */
+function openCommit(event: Event) {
+  if (event instanceof CustomEvent && typeof event.detail === 'string') emit('blame', event.detail)
 }
 
-const blameInteractions = EditorView.domEventHandlers({
-  /** Opens the commit belonging to an actual line-end annotation click, preserving live text. */
-  click(event, instance) {
-    const oid = annotationAt(event, instance)?.dataset.blameId
-    if (!oid) return false
-    emit('blame', oid)
-    return true
-  },
-  /** Enriches an annotated line's tooltip with its committed message on demand. */
-  mouseover(event, instance) {
-    const element = annotationAt(event, instance)
-    if (!element || element.dataset.blameHover === 'true') return
-    element.dataset.blameHover = 'true'
-    void props.blameHover?.().then(message => {
-      if (message && element.isConnected) element.title += '\n' + message
-    })
-  },
-})
-
-/** Updates one ephemeral line annotation without changing selection or undo history. */
+/** Updates the owning view's caption without changing the selection or undo history. */
 function updateBlame() {
   // A disk reload can replace the tab state before this view has mounted that version.
-  if (!view || view.state !== owner?.state || view.state.field(blameField, false) === undefined) return
-  view.dispatch({ effects: blameChange.of(props.blame) })
+  if (!view || view.state !== owner?.state || !view.state.facet(paneKeys).length) return
+  view.dispatch({ effects: commitCaption.of(props.blame) })
 }
 
 /** Releases the pane view and stores its scroll offset in the owning tab. */
@@ -154,7 +107,7 @@ async function mount() {
   current.scrollDOM.onscroll = () => { tab.scroll = current.scrollDOM.scrollTop }
   // A compartment keeps the keyboard handler local to this pane across tab switches.
   if (!current.state.facet(paneKeys).length) {
-    current.dispatch({ effects: StateEffect.appendConfig.of([paneKeys.of(true), blameField, blameInteractions, viewKeys(() => emit('save', tab))]) })
+    current.dispatch({ effects: StateEffect.appendConfig.of([paneKeys.of(true), inlineCommit, viewKeys(() => emit('save', tab))]) })
   }
   updateBlame()
   current.requestMeasure({ read: () => tab.scroll, write: scroll => { if (view === current) current.scrollDOM.scrollTop = scroll } })
@@ -188,6 +141,6 @@ onBeforeUnmount(() => {
   <div class="editor-pane" @focusin="tab && emit('focus', tab)"
     @compositionstart="tab && (tab.composing = true)" @compositionend="tab && (tab.composing = false)">
     <div v-if="!tab" class="editor-empty">选择文件以读取内容</div>
-    <div ref="host" class="editor-host" />
+    <div ref="host" class="editor-host" @line-commit-open="openCommit" />
   </div>
 </template>

@@ -159,7 +159,7 @@ async function workbench(fixture) {
   await until('editor save finished', () => page.evaluate('!document.querySelector(".editor-tab.active")?.innerText.includes("未保存")'))
   assert.equal(await readFile(join(project, FILE), 'utf8'), 'Alice root\nBob second\nCara third\n' + stable,
     'inline attribution never becomes editable or saved text')
-  await clickSelector(page, 'button[aria-label="定位归因提交 ' + cara + '"]')
+  await clickSelector(page, 'button[aria-label="定位提交 ' + cara + '"]')
   await selected(page, cara)
   await openChange(page, 'M · ' + OLD)
   await until('concrete historical content', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("Cara third")'))
@@ -210,14 +210,14 @@ async function workbench(fixture) {
   await input(page, '.history-query input[placeholder="搜索提交"]', 'third line')
   await waitText(page, '没有符合条件的提交')
   await clickSelector(page, 'button[aria-label="关闭历史"]')
-  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '逐行归因')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '查看各行提交记录')
   await until('all three actual authors in file attribution', () => page.evaluate(
     '["Alice Fixture","Bob Fixture","Cara Fixture"].every(name => document.querySelector(".blame-table")?.innerText.includes(name))',
   ))
   await clickSelector(page, '.blame-dialog .n-base-close')
   await edit(page, '未保存的源文件内容')
-  await until('dirty line is explicitly unattributed', () => page.evaluate(
-    'document.querySelector("[data-blame]")?.dataset.blame === "未保存 · 归因待确认"',
+  await until('dirty line has no stale commit label', () => page.evaluate(
+    '!document.querySelector(".line-commit:not([hidden])")',
   ))
   // Explicitly discard only the fixture's dirty buffer, leaving a clean tab for external reload.
   await clickSelector(page, '.editor-tab button[aria-label="关闭 ' + FILE + '"]')
@@ -240,7 +240,7 @@ async function workbench(fixture) {
   }
   await page.evaluate('document.querySelector(".cm-content[contenteditable=true]").focus()')
   await key(page, 'Home', 36, 2)
-  await until('staged insertion has no historical author', () => page.evaluate('document.querySelector("[data-blame]")?.dataset.blame.includes("未提交")'))
+  await until('staged insertion has no historical author', () => page.evaluate('!document.querySelector(".line-commit:not([hidden])")'))
   await key(page, 'ArrowDown', 40)
   await until('following unchanged line maps back to Alice', () => page.evaluate('document.querySelector("[data-blame]")?.dataset.blame.includes("Alice Fixture")'))
   console.log('PASS filters, revision comparison, graph pixels, tag refresh, all-file attribution and correct staged/dirty lines')

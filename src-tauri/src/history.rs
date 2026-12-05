@@ -1213,11 +1213,12 @@ fn blame_records(
                 .ok_or("git_history_output")?;
             attribution.oid = Some(oid.to_owned());
         } else if let Some(name) = field.strip_prefix("author ") {
-            attribution.author = name.chars().take(256).collect();
+            attribution.author = name.to_owned();
         } else if let Some(time) = field.strip_prefix("author-time ") {
             attribution.time = time.parse().unwrap_or(0);
         } else if let Some(summary) = field.strip_prefix("summary ") {
-            attribution.summary = summary.chars().take(1024).collect();
+            // The Git command already caps its total output. Keep the full subject for the one-line editor label.
+            attribution.summary = summary.to_owned();
         } else if let Some(filename) = field.strip_prefix("filename ") {
             let source_path = filename
                 .strip_prefix('"')

@@ -39,8 +39,13 @@ const editorTheme = EditorView.theme({
   '.cm-gutters, .cm-panels': {
     backgroundColor: 'var(--panel)', color: 'var(--syntax-gutter, var(--muted))', borderColor: 'var(--border)',
   },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'var(--syntax-line, var(--selected))' },
-  '& .cm-selectionBackground, &.cm-focused .cm-selectionBackground, & ::selection': { backgroundColor: 'var(--syntax-selection)' },
+  // CodeMirror paints selection below source lines, so an opaque active row would hide its selected text.
+  '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--syntax-line, var(--selected)) 54%, transparent)' },
+  '.cm-activeLineGutter': { backgroundColor: 'var(--syntax-line, var(--selected))' },
+  '& > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    background: 'var(--syntax-selection, var(--selected))',
+  },
+  '& ::selection': { backgroundColor: 'var(--syntax-selection, var(--selected))' },
   '.cm-cursor': { borderLeftColor: 'var(--syntax-caret, var(--text))' },
   '.cm-searchMatch': { outline: '1px solid var(--syntax-search, var(--warning))' },
   '.cm-indentGuide': { borderColor: 'var(--syntax-indent, var(--border))' },

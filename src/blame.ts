@@ -1,7 +1,7 @@
 // Cache versioned Git attribution by file and line range for the active editor.
 import { computed, onBeforeUnmount, shallowRef, ref, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
-import { blameTime, cancelHistory, historyError, historyRead } from './git-history'
+import { blameTime, cancelHistory, historyRead } from './git-history'
 import type { Attribution, BlameLine } from './git-history'
 
 export interface BlameDocument { repo: string; path: string; version: string; dirty: boolean; external: boolean; line: number }
@@ -9,16 +9,14 @@ export interface BlameCaption {
   line: number
   text: string
   title: string
-  entry?: BlameLine
+  entry: BlameLine & { oid: string }
 }
 
 const RANGE = 512
 
-/** Manages the active file's attribution, with a small cache and explicit stale/dirty states. */
+/** Returns a confirmed commit and its on-demand message, caching blame by file version and range. */
 export function useBlame(document: ComputedRef<BlameDocument | undefined>, generation: Ref<number>, mode: Ref<string>) {
-  const data = shallowRef<Attribution>()
-  const loading = ref(false)
-  const error = ref('')
+  const data = shallowRef<{ key: string; result: Attribution }>()
   const hoverMessage = ref('')
   const cache = new Map<string, Attribution>()
   const messages = new Map<string, string>()
@@ -41,12 +39,10 @@ export function useBlame(document: ComputedRef<BlameDocument | undefined>, gener
     const id = ++serial
     if (timer) clearTimeout(timer)
     cancelHistory('blame', 'hover')
-    data.value = cache.get(key)
-    error.value = ''
-    loading.value = false
+    const cached = cache.get(key)
+    data.value = cached && { key, result: cached }
     hoverMessage.value = ''
     if (!key || !current || data.value) return
-    loading.value = true
     const first = start.value
     timer = setTimeout(async () => {
       try {
@@ -54,33 +50,21 @@ export function useBlame(document: ComputedRef<BlameDocument | undefined>, gener
         if (id !== serial) return
         cache.set(key, result)
         if (cache.size > 12) cache.delete(cache.keys().next().value!)
-        data.value = result
-      } catch (failure) {
-        if (id === serial) error.value = historyError(failure)
-      } finally {
-        if (id === serial) loading.value = false
+        data.value = { key, result }
+      } catch {
+        // Leave the editor clear. The explicit file commit dialog can report lookup failures.
       }
     }, 105)
   }
 
   const attribution = computed<BlameCaption | undefined>(() => {
     const current = document.value
-    if (!current || mode.value === 'off') return
-    const line = current.line
-    if (current.dirty) return { line, text: '未保存 · 归因待确认', title: '保存当前版本后可核对 Git 归因' }
-    if (current.external) return { line, text: '磁盘内容已变化', title: '请先核对编辑器与磁盘版本' }
-    if (loading.value) return { line, text: '正在读取 Git 归因…', title: '' }
-    if (error.value) return { line, text: '归因暂不可用', title: error.value }
-    const entry = data.value?.lines[line]
-    if (entry?.oid) {
-      const text = [entry.author, blameTime(entry.time), entry.summary].filter(Boolean).join(' · ')
-      return { line, text, title: [text, entry.oid, hoverMessage.value].filter(Boolean).join('\n'), entry }
-    }
-    let text = '未提交 · 无历史归因'
-    if (data.value?.state === 'untracked') text = '未跟踪 · 无历史归因'
-    if (data.value?.state === 'unsupported') text = '当前文件无法可靠计算归因'
-    if (data.value?.state === 'ready' && !entry) text = '该行没有 Git 归因'
-    return { line, text, title: text }
+    // Ignore the previous range or document even before its watcher schedules the new request.
+    if (!current || !data.value || data.value.key !== identity.value) return
+    const entry = data.value.result.lines[current.line]
+    if (!entry?.oid) return
+    const text = [entry.author, blameTime(entry.time), entry.summary].filter(Boolean).join(' · ')
+    return { line: current.line, text, title: [text, entry.oid, hoverMessage.value].filter(Boolean).join('\n'), entry: { ...entry, oid: entry.oid } }
   })
 
   /** Loads the complete hovered commit message only on demand and guards against caret motion. */

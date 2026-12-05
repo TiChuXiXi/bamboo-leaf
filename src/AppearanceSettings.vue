@@ -93,7 +93,7 @@ const colors = [
 const regionColors = [['background', '背景'], ['text', '文字和图标'], ['muted', '次要文字'], ['border', '分隔线'], ['accent', '强调'], ['selected', '选中']] as const
 const syntaxColors = [['keyword', '关键字'], ['comment', '注释'], ['string', '字符串'], ['number', '数值'], ['type', '类型'],
   ['function', '函数'], ['gutter', '行号'], ['line', '当前行'], ['selection', '选区'], ['caret', '光标'],
-  ['search', '搜索匹配'], ['blame', '行归因'], ['indent', '缩进线']] as const
+  ['search', '搜索匹配'], ['blame', '行提交记录'], ['indent', '缩进线']] as const
 const encodings = ['UTF-8', 'GBK', 'GB18030', 'Big5', 'UTF-16LE', 'UTF-16BE', 'windows-1252'].map(value => ({ label: value, value }))
 const browserVersion = navigator.userAgent.match(/Edg\/([\d.]+)/)?.[1] ?? navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] ?? '可用'
 

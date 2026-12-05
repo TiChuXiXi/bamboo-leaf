@@ -208,8 +208,8 @@ const editorActions = computed(() => {
     ...(/\.(md|markdown)$/i.test(tab?.path ?? '') ? [{ label: '预览 Markdown', key: 'preview' }] : []),
     { label: tab?.wrapped ? '关闭换行显示' : '换行显示', key: 'wrap' },
     { label: '文件历史', key: 'history', disabled: gitRepo.value === null },
-    { label: '逐行归因', key: 'blame', disabled: !blameDocument.value },
-    { label: '归因显示方式', key: 'blame-mode', disabled: !blameDocument.value, children: blameModes.map(option => ({
+    { label: '查看各行提交记录', key: 'blame', disabled: !blameDocument.value },
+    { label: '行提交记录显示方式', key: 'blame-mode', disabled: !blameDocument.value, children: blameModes.map(option => ({
       label: option.label, key: 'blame-mode:' + option.value, disabled: blameMode.value === option.value,
     })) },
     { label: '语法高亮', key: 'syntax', children: languageOptions.map(value => ({
@@ -671,8 +671,13 @@ const blameDocument = computed(() => {
   return { repo: repository.id, path, version: tab.info.version, dirty: tab.dirty, external: !!tab.external, line: currentLine.value }
 })
 const { attribution, hover: blameHover } = useBlame(blameDocument, historyGeneration, blameMode)
-const tooltipBlame = attribution
-const blameModes = [{ label: '行尾归因', value: 'line' }, { label: '悬停归因', value: 'hover' }, { label: '关闭归因', value: 'off' }]
+// Keep empty rows free of commit controls even if Git can attribute the blank line.
+const tooltipBlame = computed(() => {
+  const caption = attribution.value
+  const doc = current.value?.state.doc
+  return caption && doc && doc.line(caption.line).text.trim() ? caption : undefined
+})
+const blameModes = [{ label: '在行尾显示', value: 'line' }, { label: '悬停时显示', value: 'hover' }, { label: '隐藏记录', value: 'off' }]
 const jump = ref<{ path: string; line: number; column: number; end: number; id: number }>()
 const selectedPath = computed(() => selected.value[0] ?? '')
 const selectedNode = ref<TreeOption>()
@@ -1812,9 +1817,9 @@ onBeforeUnmount(() => {
                   <!-- Keep the current attribution directly reachable when available. -->
                   <NPopover v-if="tooltipBlame" trigger="hover" @update:show="show => show && blameHover()">
                     <template #trigger>
-                      <NButton size="tiny" quaternary :aria-label="tooltipBlame.entry?.oid ? '定位归因提交 ' + tooltipBlame.entry.oid : '当前行归因'"
-                        @click="tooltipBlame.entry?.oid && showFileHistory(undefined, tooltipBlame.entry.oid, tooltipBlame.entry.path)">
-                        第 {{ tooltipBlame.line }} 行归因
+                      <NButton size="tiny" quaternary :aria-label="'定位提交 ' + tooltipBlame.entry.oid"
+                        @click="showFileHistory(undefined, tooltipBlame.entry.oid, tooltipBlame.entry.path)">
+                        第 {{ tooltipBlame.line }} 行提交
                       </NButton>
                     </template>
                     <pre class="blame-tooltip">{{ tooltipBlame.title }}</pre>
@@ -1851,14 +1856,14 @@ onBeforeUnmount(() => {
               <div v-if="primary" v-show="!filePreview" class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
                   <template #1><EditorPane :tab="primary" :jump="jump" :search-request="current === primary ? fileSearchNonce : undefined" :blame="current === primary && blameMode === 'line' ? attribution : undefined"
-                    :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
+                    @blame="oid => showFileHistory(undefined, oid, attribution?.entry.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
                   <template #2><EditorPane :tab="secondary" :jump="jump" :search-request="current === secondary ? fileSearchNonce : undefined" :blame="current === secondary && blameMode === 'line' ? attribution : undefined"
-                    :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
+                    @blame="oid => showFileHistory(undefined, oid, attribution?.entry.path)" @update="documents.update"
                     @focus="tab => focused = tab.path" @save="documents.save" /></template>
                 </NSplit>
                 <EditorPane v-else :tab="primary" :jump="jump" :blame="blameMode === 'line' ? attribution : undefined"
-                  :blame-hover="blameHover" @blame="oid => showFileHistory(undefined, oid, attribution?.entry?.path)" @update="documents.update"
+                  @blame="oid => showFileHistory(undefined, oid, attribution?.entry.path)" @update="documents.update"
                   @focus="tab => focused = tab.path" @save="documents.save" />
               </div>
             </section>

@@ -160,3 +160,13 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 旧版缺少可操作的视口，未通过新增用例。新版在隔离的真实 Git 仓库中打开 460 行 TypeScript 文件。Windows WebView2 通过真实字符绘制、遮罩尺寸、按住拖动、位置同步和滚轮断言。拖动期间光标行保持原位置，移动光标后单独高亮新行。浅色、深色、窄窗收起与宽窗恢复均通过，修改测试文件后也验证了双栏 Diff 的共用视口。 [复验脚本](../../scripts/test-git-ux-desktop.mjs)
 
 差异重复定位和完整上下文的专项回归也通过，覆盖历史与工作区对比的双栏和统一视图。类型检查、7 项前端测试和 11 项 Rust 测试通过。标准构建目录的可执行文件修改时间为北京时间 15:59:55。 [浅色编辑器](../../runtime/artifacts/git-ux/code-map/editor-light.png) · [深色编辑器](../../runtime/artifacts/git-ux/code-map/editor-dark.png) · [双栏对比](../../runtime/artifacts/git-ux/code-map/diff-dark.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-05 行尾提交记录与选区复验
+
+行尾只显示已确认的作者、时间和完整提交摘要。记录在编辑区的独立滚动层绘制，与源码垂直居中。开启代码换行也不增高当前源代码行。超出可见宽度的部分可以横向滚动查看。空行、加载中或无已确认提交的行不显示记录。行尾默认不响应点击，按住 Alt 才可以定位该行提交。
+
+Windows WebView2 在真实 Git 仓库中验证超过 1024 字符的提交摘要可以横向看到末尾，换行模式下代码行高度保持一致。普通点击未打开历史，Alt 点击定位到 CLI 对照的完整提交 ID。深色主题下双击选中单词，跨行选择在光标所在的结束行也有可见背景。7 项前端与 11 项 Rust 测试通过。标准构建目录的可执行文件修改时间为北京时间 16:19:33。 [复验脚本](../../scripts/test-git-ux-desktop.mjs)
+
+M3 桌面回归通过，覆盖三位真实作者、暂存与未保存行、重命名、文件快照及合并父提交。20,050 条历史的首屏耗时 674.8 ms，跳到第 20,000 条耗时 753.5 ms，最多保留 10 个提交行 DOM。 [M3 回归脚本](../../scripts/test-m3-desktop.mjs)
+
+[长记录末尾](../../runtime/artifacts/git-ux/line-commit/full-record-end.png) · [双击选词](../../runtime/artifacts/git-ux/line-commit/dark-word-selection.png) · [跨行选区](../../runtime/artifacts/git-ux/line-commit/dark-multiline-selection.png) · [Alt 点击定位](../../runtime/artifacts/git-ux/line-commit/alt-commit-history.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)

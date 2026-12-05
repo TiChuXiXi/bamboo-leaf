@@ -105,7 +105,9 @@ export function cssTokens(appearance: ActiveTheme | Appearance): Record<string, 
   const scheme = theme?.editor.scheme && theme.editor.scheme !== 'inherit' ? theme.editor.scheme
     : active.preset === 'warm' || active.preset === 'nord' ? active.preset : active.dark ? 'dark' : 'light'
   const editorColors: Record<string, string> = {
-    ...syntax[scheme], gutter: tokens.muted, line: tokens.selected, selection: tokens.selected, caret: tokens.text,
+    ...syntax[scheme], gutter: tokens.muted, line: tokens.selected, caret: tokens.text,
+    // Use a stronger accent for selection than the passive current-row fill in each preset.
+    selection: `color-mix(in srgb, ${tokens.accent} ${active.dark ? 36 : 30}%, ${tokens.editor})`,
     search: tokens.warning, blame: tokens.muted, indent: tokens.border,
   }
   for (const [key, value] of Object.entries(editorColors)) css['--syntax-' + key] = rgb(theme?.editor.colors[key], value)

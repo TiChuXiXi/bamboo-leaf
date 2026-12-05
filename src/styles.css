@@ -294,9 +294,14 @@ button { font: inherit; }
 .history-change.n-button { justify-content: start; overflow: hidden; }
 .history-change .n-button__content { display: block; overflow: hidden; text-overflow: ellipsis; }
 .blame-setting { width: 96px; }
-.cm-line[data-blame]::after { content: attr(data-blame); display: inline-block; vertical-align: bottom; max-width: 280px; padding: 0 5px; margin-inline-start: 12px; color: var(--muted); font: 0.86em var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
-.cm-line[data-blame-id]:not([data-blame-id=""])::after { cursor: pointer; }
-.cm-line[data-blame-id]:not([data-blame-id=""]):hover::after { color: var(--accent); }
+/* Float the complete commit label over the scroller so it never wraps or expands a source line. */
+.line-commit-layer { position: absolute; inset: 0 auto auto 0; z-index: 2; pointer-events: none; user-select: none; }
+.line-commit {
+  position: absolute; inline-size: max-content; padding-inline: 12px 10px; transform: translateY(-50%);
+  color: var(--syntax-blame, var(--muted)); font: 0.86em/1 var(--font); white-space: nowrap;
+}
+.line-commit-alt .line-commit { pointer-events: auto; cursor: pointer; }
+.line-commit-alt .line-commit:hover { color: var(--accent); text-decoration: underline; }
 .blame-tooltip { max-width: min(70vw, 520px); white-space: pre-wrap; margin: 0; }
 .blame-dialog { width: min(850px, 92vw); }
 .blame-table { max-height: 52vh; overflow: auto; }

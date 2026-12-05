@@ -51,8 +51,13 @@ async function fixture() {
       '// Sample ' + index + '\nexport function sample' + index + '(value: number) {\n  return value + 1\n}\n\n').join('')
     await writeFile(join(local, 'map.ts'), source)
   }
+  // Give the commit a long real subject so this phase must reveal its unabridged end by scrolling.
+  const subject = phase === 'line-commit' ? 'Initial workspace ' + 'Complete commit message '.repeat(48) + 'RECORD-END' : 'Initial workspace'
+  if (phase === 'line-commit') {
+    await writeFile(join(local, 'commit-line.ts'), 'const alphaToken = 10;\nconst betaToken = 20;\n\n')
+  }
   await git(local, 'add', '.')
-  await gitAt(local, '2026-10-25T09:00:00+08:00', 'commit', '-qm', 'Initial workspace')
+  await gitAt(local, '2026-10-25T09:00:00+08:00', 'commit', '-qm', subject)
   const root = await git(local, 'rev-parse', 'HEAD')
   await git(local, 'branch', 'feature/editor')
   await git(local, 'branch', 'release/next')
@@ -415,6 +420,141 @@ async function verifyCodeMap(page, data) {
   await capture(page, 'diff-dark')
   await select(page, 'button[aria-label="关闭 Diff"]')
   console.log('PASS source glyphs, viewport sizing, captured drag, wheel, caret, dark theme and shared Diff viewport')
+}
+
+/** Uses real WebView2 pointer and keyboard events to verify full commit labels and source selection. */
+async function verifyLineCommit(page, data) {
+  await select(page, 'button[aria-label="关闭历史"]')
+  const historyVisible = () => page.evaluate('!!document.querySelector(".git-history")?.getClientRects().length')
+  await until('history dock was closed', async () => !(await historyVisible()))
+  await click(page, 'commit-line.ts', '.n-tree-node-content__text')
+  await until('confirmed Git subject', () => page.evaluate(
+    'document.querySelector("[data-blame]")?.dataset.blame.endsWith("RECORD-END")',
+  ))
+  const geometry = await page.evaluate(`(() => {
+    const label = document.querySelector('.line-commit:not([hidden])')
+    if (!label) return null
+    const scroller = label.closest('.cm-scroller')
+    const box = label.getBoundingClientRect()
+    const row = scroller.querySelector('.cm-activeLine').getBoundingClientRect()
+    return {
+      text: label.textContent, pointer: getComputedStyle(label).pointerEvents, nowrap: getComputedStyle(label).whiteSpace,
+      gap: Math.abs((box.top + box.bottom - row.top - row.bottom) / 2),
+      height: row.height, visibleRight: scroller.getBoundingClientRect().right,
+      right: box.right, extra: scroller.scrollWidth - scroller.clientWidth,
+      x: Math.round(box.left + 18), y: Math.round(box.top + box.height / 2),
+    }
+  })()`)
+  assert.ok(geometry?.text.endsWith('RECORD-END'), 'a separate overlay holds the entire real commit subject')
+  assert.equal(geometry.pointer, 'none')
+  assert.equal(geometry.nowrap, 'nowrap')
+  assert.ok(geometry.gap < 2, JSON.stringify(geometry))
+  assert.ok(geometry.right > geometry.visibleRight && geometry.extra > 100, 'horizontal scroll can expose the rest of the label')
+  await clickMenu(page, 'button[aria-label="更多编辑器操作"]', '换行显示')
+  await until('soft wrap preserves the single source row and scrollable commit', () => page.evaluate(`(() => {
+    const label = document.querySelector('.line-commit:not([hidden])')
+    const scroller = label?.closest('.cm-scroller')
+    const row = scroller?.querySelector('.cm-lineWrapping .cm-activeLine')
+    return row && Math.abs(row.getBoundingClientRect().height - ${geometry.height}) < 1 &&
+      scroller.scrollWidth - scroller.clientWidth > 100
+  })()`))
+  await page.evaluate('document.querySelector(".editor-host .cm-scroller").scrollLeft = 100000')
+  await until('full commit end reachable', () => page.evaluate(`(() => {
+    const label = document.querySelector('.line-commit:not([hidden])')
+    return label && label.getBoundingClientRect().right <= label.closest('.cm-scroller').getBoundingClientRect().right + 2
+  })()`))
+  await capture(page, 'full-record-end')
+  await page.evaluate('document.querySelector(".editor-host .cm-scroller").scrollLeft = 0')
+
+  // A normal click over the visible annotation reaches the source row. Alt is required to open history.
+  /** Sends a real pointer press or release with the matching button state. */
+  const press = (type, x, y, modifiers = 0, clickCount = 1) =>
+    page.send('Input.dispatchMouseEvent', { type, x, y, modifiers, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount })
+  await press('mousePressed', geometry.x, geometry.y)
+  await press('mouseReleased', geometry.x, geometry.y)
+  assert.equal(await historyVisible(), false, 'ordinary click does not filter history')
+
+  // Use the dark preset to exercise the active-line blend and actual drawn selection rectangles.
+  await select(page, 'button[aria-label="工作台设置"]')
+  await click(page, '深色', '.theme-card')
+  await click(page, '保存设置', '.appearance-footer button')
+  await until('dark editor applied', () => page.evaluate('!document.querySelector(".appearance-dialog") && getComputedStyle(document.querySelector(".workbench")).getPropertyValue("--editor").trim() === "#111c25"'))
+  await page.evaluate(`(() => {
+    const editor = document.querySelector('.editor-host .cm-content')
+    editor.focus({ preventScroll: true })
+    editor.closest('.cm-scroller').scrollLeft = 0
+  })()`)
+  const word = await until('the source word is within the editor viewport', () => page.evaluate(`(() => {
+    const line = document.querySelector('.editor-host .cm-line')
+    const text = [...line.childNodes].find(node => node.textContent.includes('alphaToken'))
+    const node = text.firstChild ?? text
+    const range = new Range()
+    const offset = node.textContent.indexOf('alphaToken')
+    range.setStart(node, offset)
+    range.setEnd(node, offset + 10)
+    const box = range.getBoundingClientRect()
+    const x = Math.round((box.left + box.right) / 2)
+    const y = Math.round((box.top + box.bottom) / 2)
+    if (!document.elementFromPoint(x, y)?.closest('.cm-content')) {
+      throw Error(JSON.stringify({ x, y, scrollLeft: line.closest('.cm-scroller').scrollLeft }))
+    }
+    return { x, y }
+  })()`))
+  await press('mousePressed', word.x, word.y)
+  await press('mouseReleased', word.x, word.y)
+  await press('mousePressed', word.x, word.y, 0, 2)
+  await press('mouseReleased', word.x, word.y, 0, 2)
+  await until('double-clicked word has a themed selection rectangle', async () => {
+    const selection = await page.evaluate(`(() => {
+      const editor = document.querySelector('.editor-host .cm-editor')
+      const mark = editor.querySelector('.cm-selectionBackground')
+      return {
+        text: getSelection().toString(), width: mark?.getBoundingClientRect().width,
+        background: mark && getComputedStyle(mark).backgroundColor,
+        active: getComputedStyle(editor.querySelector('.cm-activeLine')).backgroundColor,
+        target: document.elementFromPoint(${word.x}, ${word.y})?.className,
+      }
+    })()`)
+    assert.ok(selection.text === 'alphaToken' && selection.width > 0 && selection.background !== 'rgb(215, 212, 240)' &&
+      selection.active !== selection.background, JSON.stringify(selection))
+    return true
+  })
+  await capture(page, 'dark-word-selection')
+
+  // The selection endpoint on the second active row must have a visible rectangle too.
+  const key = (type, key, windowsVirtualKeyCode, modifiers = 0) =>
+    page.send('Input.dispatchKeyEvent', { type, key, windowsVirtualKeyCode, modifiers })
+  await key('rawKeyDown', 'ArrowDown', 40, 8)
+  await key('keyUp', 'ArrowDown', 40, 8)
+  await until('selection reaches the active final row', () => page.evaluate(`(() => {
+    const active = document.querySelector('.editor-host .cm-activeLine').getBoundingClientRect()
+    return getSelection().toString().includes('beta') &&
+      [...document.querySelectorAll('.editor-host .cm-selectionBackground')].some(mark => {
+        const box = mark.getBoundingClientRect()
+        return box.width > 0 && box.bottom > active.top && box.top < active.bottom
+      })
+  })()`))
+  await capture(page, 'dark-multiline-selection')
+  await key('rawKeyDown', 'End', 35, 2)
+  await key('keyUp', 'End', 35, 2)
+  await until('blank last row has no annotation', () => page.evaluate(
+    'document.querySelector(".editor-host .cm-activeLine")?.textContent === "" && !document.querySelector(".line-commit:not([hidden])") && !document.querySelector(\'button[aria-label^="定位提交 "]\')',
+  ))
+  await key('rawKeyDown', 'Home', 36, 2)
+  await key('keyUp', 'Home', 36, 2)
+  await until('original line restored for Alt-click', () => page.evaluate('!!document.querySelector(".line-commit:not([hidden])")'))
+  await key('rawKeyDown', 'Alt', 18, 1)
+  await until('Alt is required to engage the label', () => page.evaluate('getComputedStyle(document.querySelector(".line-commit")).pointerEvents === "auto"'))
+  await press('mousePressed', geometry.x, geometry.y, 1)
+  await press('mouseReleased', geometry.x, geometry.y, 1)
+  await key('keyUp', 'Alt', 18)
+  const root = await git(data.local, 'rev-list', '--max-parents=0', 'HEAD')
+  await until('Alt-click selects the actual commit', () => page.evaluate(
+    'document.querySelector(".history-details .history-meta code")?.innerText === ' + JSON.stringify(root)
+    + ' && document.querySelector(".history-details")?.innerText.includes("已定位到该行提交")',
+  ))
+  await capture(page, 'alt-commit-history')
+  console.log('PASS complete inline commit, horizontal scroll, centered label, blank line, dark selection and Alt-click')
 }
 
 /** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
@@ -829,6 +969,7 @@ async function main() {
   if (phase === 'g0') await baseline(page)
   else if (fullDiffFixture) await verifyUnfoldedDiff(page, data)
   else if (phase === 'code-map') await verifyCodeMap(page, data)
+  else if (phase === 'line-commit') await verifyLineCommit(page, data)
   else await verifyHistory(page, data)
   if (phase === 'g2') {
     try { await verifyCommit(page, data) }

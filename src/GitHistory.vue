@@ -478,7 +478,7 @@ function applyTarget() {
     search.value = target.oid
     fileFilter.value = ''
     follow.value = false
-    positionalHint.value = '归因提交筛选'
+    positionalHint.value = '已定位到该行提交'
     void selectCommit(target.oid, target.path || null)
   } else {
     selected.value = ''
