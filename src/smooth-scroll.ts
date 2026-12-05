@@ -105,6 +105,10 @@ function handleWheel(event: WheelEvent): void {
   const rail = target.closest('[data-scrollbar-rail]')
   const viewport = rail?.parentElement?.querySelector(':scope > .n-scrollbar-container, :scope > .v-vl')
   if (viewport) path.unshift(viewport)
+  // The code map is beside the text scroller. Route its wheel input to that same viewport.
+  const linkedId = target.closest<HTMLElement>('[data-wheel-viewport]')?.dataset.wheelViewport
+  const linkedViewport = linkedId && document.getElementById(linkedId)
+  if (linkedViewport) path.unshift(linkedViewport)
   const tabTrack = target.closest<HTMLElement>('[data-wheel-horizontal]')
   const horizontalOnly = event.shiftKey || (tabTrack && tabTrack.scrollWidth > tabTrack.clientWidth)
   const left = horizontalOnly ? event.deltaX || event.deltaY : event.deltaX

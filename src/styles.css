@@ -883,21 +883,40 @@ button { font: inherit; }
 .git-commit-heading span { font-size: 13px; }
 .review-progress-meter { width: 70px; height: 6px; accent-color: var(--accent); }
 
-/* CodeMirror keeps one source renderer. The passive overview reserves space only in roomy panes. */
+/* Keep the code map clipped to its actual editor viewport and clear of compact layouts. */
 .editor-pane { container: editor-pane / inline-size; }
 .git-diff { container-name: diff-pane; }
-.cm-editor.has-code-overview { position: relative; }
-.code-overview {
-  position: absolute; display: none; inset: 0 0 0 auto; width: 72px; height: 100%; pointer-events: none;
-  border-inline-start: 1px solid var(--border); background: color-mix(in srgb, var(--panel) 82%, var(--editor));
+.cm-editor.has-code-overview { --code-overview-width: 96px; position: relative; }
+.code-overview-rail {
+  position: absolute; display: none; z-index: 2; inset-block-start: 0; inset-inline-end: 0;
+  inline-size: var(--code-overview-width); block-size: 100%; overflow: hidden;
+  border-inline-start: 1px solid var(--border); background: color-mix(in srgb, var(--editor) 86%, var(--panel));
+  touch-action: none; user-select: none;
+}
+.code-overview-rail[aria-disabled="false"] { cursor: grab; }
+.code-overview-rail[aria-disabled="false"]:active { cursor: grabbing; }
+.code-overview-rail:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.code-overview { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.code-overview-viewport, .code-overview-cursor {
+  position: absolute; inset-inline: 0; pointer-events: none;
+}
+.code-overview-viewport {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  border-block: 1px solid color-mix(in srgb, var(--accent) 60%, var(--text));
+  border-inline-end: 2px solid var(--accent);
+}
+.code-overview-cursor {
+  height: 2px; transform: translateY(-50%);
+  background: color-mix(in srgb, var(--syntax-caret, var(--text)) 64%, transparent);
+  border-inline-start: 4px solid var(--syntax-caret, var(--text));
 }
 @container editor-pane (min-width: 650px) {
-  .cm-editor.has-code-overview { padding-inline-end: 72px; }
-  .code-overview { display: block; }
+  .cm-editor.has-code-overview { padding-inline-end: var(--code-overview-width); }
+  .code-overview-rail { display: block; }
 }
 @container diff-pane (min-width: 960px) {
-  .cm-editor.has-code-overview { padding-inline-end: 72px; }
-  .code-overview { display: block; }
+  .cm-editor.has-code-overview { padding-inline-end: var(--code-overview-width); }
+  .code-overview-rail { display: block; }
 }
 
 /* D03's smaller workbench shows the same information hierarchy as the primary workbench. */

@@ -45,6 +45,12 @@ async function fixture() {
     : ''
   await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n' + editorContext)
   await writeFile(join(local, 'notes.txt'), 'initial notes\n')
+  if (phase === 'code-map') {
+    // Use a real committed TypeScript file tall enough to exercise the thumbnail and viewport handle.
+    const source = Array.from({ length: 92 }, (_, index) =>
+      '// Sample ' + index + '\nexport function sample' + index + '(value: number) {\n  return value + 1\n}\n\n').join('')
+    await writeFile(join(local, 'map.ts'), source)
+  }
   await git(local, 'add', '.')
   await gitAt(local, '2026-10-25T09:00:00+08:00', 'commit', '-qm', 'Initial workspace')
   const root = await git(local, 'rev-parse', 'HEAD')
@@ -294,6 +300,121 @@ async function verifyUnfoldedDiff(page, data) {
   }
   console.log('PASS unchanged source is visible in both layouts of history and working-tree Diff')
   await select(page, 'button[aria-label="关闭 Diff"]')
+}
+
+/** Reads the real editor scroll position and its visible minimap marks for a fixture viewport. */
+function codeMapState(page, scope) {
+  return page.evaluate(`(() => {
+    const rail = document.querySelector(${JSON.stringify(scope + ' .code-overview-rail')})
+    if (!rail?.getClientRects().length) return null
+    const scroll = document.getElementById(rail.getAttribute('aria-controls'))
+    if (!scroll) return null
+    const map = rail.getBoundingClientRect()
+    const mask = rail.querySelector('.code-overview-viewport').getBoundingClientRect()
+    const cursor = rail.querySelector('.code-overview-cursor').getBoundingClientRect()
+    const ink = rail.querySelector('canvas').getContext('2d').getImageData(0, 0, rail.querySelector('canvas').width, rail.querySelector('canvas').height).data
+    return {
+      x: Math.round(map.left + map.width / 2), grip: Math.round(mask.top + mask.height / 2), height: map.height,
+      maskTop: mask.top - map.top, maskHeight: mask.height, cursor: cursor.top - map.top,
+      scroll: scroll.scrollTop, viewport: scroll.clientHeight, total: scroll.scrollHeight,
+      current: Number(rail.getAttribute('aria-valuenow')),
+      // Read maximum coverage so tiny antialiased glyphs can be distinguished from an empty bitmap.
+      ink: ink.reduce((maximum, opacity, index) => index % 4 === 3 ? Math.max(maximum, opacity) : maximum, 0),
+    }
+  })()`)
+}
+
+/** Drags the actual minimap grip and asserts real scroll, mask motion and unchanged caret while held. */
+async function dragCodeMap(page, scope) {
+  const before = await until('minimap with scrollable viewport', async () => {
+    const state = await codeMapState(page, scope)
+    assert.ok(state?.ink >= 100 && state.maskHeight > 2 && state.total > state.viewport * 3, JSON.stringify(state))
+    return state
+  })
+  const distance = Math.round(Math.min(100, before.height / 4))
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x, y: before.grip })
+  await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: before.x, y: before.grip, button: 'left', buttons: 1, clickCount: 1 })
+  assert.equal((await codeMapState(page, scope)).scroll, before.scroll, 'grabbing the mask does not jump')
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: before.x, y: before.grip + distance, buttons: 1 })
+  const after = await until('real viewport and mask moved during drag', async () => {
+    const state = await codeMapState(page, scope)
+    return state?.scroll > before.scroll + before.viewport && state.maskTop > before.maskTop + distance / 2 && state
+  })
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: before.x, y: before.grip + distance, button: 'left', clickCount: 1 })
+  return { before, after }
+}
+
+/** Verifies the file thumbnail, viewport drag, caret and theme with real editor and Diff views. */
+async function verifyCodeMap(page, data) {
+  await select(page, 'button[aria-label="关闭历史"]')
+  // Record only actual text drawing calls and forward them to the native canvas unchanged.
+  await page.evaluate(`(() => {
+    const fillText = CanvasRenderingContext2D.prototype.fillText
+    window.codeMapGlyphs = []
+    CanvasRenderingContext2D.prototype.fillText = function (...args) {
+      if (this.canvas.classList.contains('code-overview')) window.codeMapGlyphs.push(String(args[0]))
+      return Reflect.apply(fillText, this, args)
+    }
+  })()`)
+  await click(page, 'map.ts', '.n-tree-node-content__text')
+  const editor = '.editors .editor-pane'
+  await until('the source overview has mounted', () => page.evaluate(
+    'document.querySelector(".editor-tab.active .file-name")?.textContent === "map.ts"'
+    + ' && document.querySelector(".editors .code-overview")?.getBoundingClientRect().width > 0',
+  ))
+  assert.equal(await page.evaluate('!!document.querySelector(".editors .code-overview-rail[role=scrollbar]")'), true,
+    'the overview has an interactive viewport control')
+  await until('the thumbnail paints real source glyphs', () => page.evaluate(
+    'window.codeMapGlyphs.some(text => text.includes("sample"))',
+  ))
+  await capture(page, 'editor-light')
+  const { before, after } = await dragCodeMap(page, editor)
+  assert.ok(Math.abs(after.cursor - before.cursor) < 1, 'moving viewport does not move the caret marker')
+  const expectedHeight = (before.height - 8) * before.viewport / before.total
+  assert.ok(Math.abs(before.maskHeight - expectedHeight) < 6, 'mask matches actual visible viewport extent')
+  await page.send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel', x: after.x, y: after.grip, deltaX: 0, deltaY: 120,
+  })
+  await until('wheel over minimap scrolls its editor', async () => (await codeMapState(page, editor)).scroll > after.scroll + 40)
+
+  // Move the real caret through native keyboard events and check its mark independently of viewport scroll.
+  await page.evaluate('document.querySelector(".editors .cm-content").focus()')
+  await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Home', code: 'Home', windowsVirtualKeyCode: 36, modifiers: 2 })
+  for (let index = 0; index < 16; index++) {
+    await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 })
+  }
+  await until('the marker follows the editor caret', async () => (await codeMapState(page, editor)).cursor > before.cursor + 12)
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 660, height: 840, deviceScaleFactor: 1, mobile: false })
+  await until('the narrow editor reclaims map space', async () => !(await codeMapState(page, editor)))
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+  await until('the wider editor restores its code map', () => codeMapState(page, editor))
+
+  const light = await page.evaluate('getComputedStyle(document.querySelector(".workbench")).getPropertyValue("--editor")')
+  await select(page, 'button[aria-label="工作台设置"]')
+  await click(page, '深色', '.theme-card')
+  await click(page, '保存设置', '.appearance-footer button')
+  await until('dark theme applied', () => page.evaluate(
+    'getComputedStyle(document.querySelector(".workbench")).getPropertyValue("--editor") !== ' + JSON.stringify(light)
+    + ' && !document.querySelector(".appearance-dialog")',
+  ))
+  assert.ok((await codeMapState(page, editor)).ink >= 100, 'dark theme retains visible source glyphs')
+  await capture(page, 'editor-dark')
+
+  const file = join(data.local, 'map.ts')
+  const committed = await git(data.local, 'show', 'HEAD:map.ts')
+  await writeFile(file, committed.replace('return value + 1', 'return value + 2') + '\n')
+  await select(page, 'button[aria-label="Git 变更"]')
+  await until('real Diff with a code map', () => page.evaluate(`(() => {
+    const row = document.querySelector('.git-file[title="map.ts"]')
+    if (!row?.getClientRects().length) return false
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+  await click(page, '双栏', '.diff-view-toggle button')
+  await dragCodeMap(page, '.git-diff-host .cm-mergeView')
+  await capture(page, 'diff-dark')
+  await select(page, 'button[aria-label="关闭 Diff"]')
+  console.log('PASS source glyphs, viewport sizing, captured drag, wheel, caret, dark theme and shared Diff viewport')
 }
 
 /** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
@@ -707,6 +828,7 @@ async function main() {
   if (phase === 'hover') await verifyGitHoverSurfaces(page)
   if (phase === 'g0') await baseline(page)
   else if (fullDiffFixture) await verifyUnfoldedDiff(page, data)
+  else if (phase === 'code-map') await verifyCodeMap(page, data)
   else await verifyHistory(page, data)
   if (phase === 'g2') {
     try { await verifyCommit(page, data) }

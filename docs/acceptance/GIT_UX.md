@@ -152,3 +152,11 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 在真实 Git 测试仓库中，历史对比验证单处差异，工作区对比验证两处间距较大的差异。双栏和统一视图均通过先跳转、滚离、再次跳转的重复验证，首尾差异也可反复到达。7 项前端和 11 项 Rust 测试通过，Windows release 从原构建目录生成，时间为北京时间 15:42:05。首次测试的定位断言通过，测试工具直接关闭窗口时等待超时。复验在关闭 Diff 标签后正常退出。
 
 [双栏复验截图](../../runtime/artifacts/git-ux/diff-navigation/history-side-context.png) · [统一复验截图](../../runtime/artifacts/git-ux/diff-navigation/history-unified-context.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-05 交互式代码地图复验
+
+编辑器用实际字符、缩进及语法颜色绘制文件缩略图。半透明亮色遮罩随编辑区可见行范围变化，可从任意抓取位置拖动。滚轮沿用编辑区滚动逻辑，独立的亮线跟随光标。双栏对比的右侧地图连接共用的滚动区。长文档按可用显示高度采样，窄编辑区隐藏地图。
+
+旧版缺少可操作的视口，未通过新增用例。新版在隔离的真实 Git 仓库中打开 460 行 TypeScript 文件。Windows WebView2 通过真实字符绘制、遮罩尺寸、按住拖动、位置同步和滚轮断言。拖动期间光标行保持原位置，移动光标后单独高亮新行。浅色、深色、窄窗收起与宽窗恢复均通过，修改测试文件后也验证了双栏 Diff 的共用视口。 [复验脚本](../../scripts/test-git-ux-desktop.mjs)
+
+差异重复定位和完整上下文的专项回归也通过，覆盖历史与工作区对比的双栏和统一视图。类型检查、7 项前端测试和 11 项 Rust 测试通过。标准构建目录的可执行文件修改时间为北京时间 15:59:55。 [浅色编辑器](../../runtime/artifacts/git-ux/code-map/editor-light.png) · [深色编辑器](../../runtime/artifacts/git-ux/code-map/editor-dark.png) · [双栏对比](../../runtime/artifacts/git-ux/code-map/diff-dark.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
