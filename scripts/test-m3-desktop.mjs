@@ -154,7 +154,8 @@ async function workbench(fixture) {
   const blameMs = performance.now() - started
   await key(page, 'ArrowDown', 40)
   await until('Cara line from cached range', () => page.evaluate('document.querySelector("[data-blame]")?.dataset.blame.includes("Cara Fixture")'))
-  await click(page, '保存', '.editor-command-actions button')
+  // Ctrl+S still requests an immediate save, with automatic saves used for ordinary edits.
+  await key(page, 's', 83, 2)
   await until('editor save finished', () => page.evaluate('!document.querySelector(".editor-tab.active")?.innerText.includes("未保存")'))
   assert.equal(await readFile(join(project, FILE), 'utf8'), 'Alice root\nBob second\nCara third\n' + stable,
     'inline attribution never becomes editable or saved text')

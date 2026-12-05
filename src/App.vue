@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import BlLoading from './BlLoading.vue'
 // Coordinate a single project window, its lazy file tree, editor panes and recoverable layout.
-import { BookOpen, ChevronDown, Columns2, FileCode, FileDiff, Folder, FolderOpen, GitBranch, History, LocateFixed, Minus, Paintbrush, Pin, Search, RefreshCw, Save, Settings, Square, X } from '@lucide/vue'
+import { BookOpen, ChevronDown, Columns2, FileCode, FileDiff, Folder, FolderOpen, GitBranch, History, LocateFixed, Minus, Paintbrush, Pin, Search, RefreshCw, Settings, Square, X } from '@lucide/vue'
 import {
   NAlert, NButton, NCheckbox, NConfigProvider, NDropdown, NIcon, NInput, NModal, NPopover, NSelect, NSplit, NTree,
 } from 'naive-ui'
@@ -60,6 +60,7 @@ const filePreview = shallowRef<{ path: string; kind: 'image' | 'markdown' }>()
 const previewGeneration = ref(0)
 const gitVisible = ref(false)
 const gitPanelOpened = ref(false)
+const preparingCommit = ref(false)
 const professionalCommit = ref(false)
 const reviewOpened = ref(false)
 const searchOpened = ref(false)
@@ -101,26 +102,7 @@ function syncTabScrollbar() {
   if (tabTrack.value && tabScrollbar.value) tabScrollbar.value.scrollLeft = tabTrack.value.scrollLeft
 }
 
-// Accumulate a burst of wheel events so smooth scrolling can reach every requested position.
-let tabWheelTarget = 0
-let lastTabWheel = 0
 
-/** Smoothly scrolls the tab strip from wheel input and prevents page scrolling when it overflows. */
-function scrollTabs(event: WheelEvent) {
-  const track = tabTrack.value
-  if (!track || !tabHasOverflow.value) return
-  const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
-  if (!delta) return
-  event.preventDefault()
-  // Wheel events may report pixels, text lines or pages depending on the input device.
-  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? track.clientWidth : 1
-  const now = performance.now()
-  const origin = now - lastTabWheel < 250 ? tabWheelTarget : track.scrollLeft
-  tabWheelTarget = Math.max(0, Math.min(track.scrollWidth - track.clientWidth, origin + delta * unit))
-  lastTabWheel = now
-  track.scrollTo({ left: tabWheelTarget, behavior: 'smooth' })
-}
 
 const tabMenu = computed(() => [
   ...tabs.value.map(tab => ({ key: 'file:' + tab.path, label: leaf(tab.path) + (tab.dirty ? ' •' : '') })),
@@ -199,6 +181,7 @@ function removeDiffTab(tab: DiffTab) {
 }
 const historyVisible = ref(false)
 const historyOpened = ref(false)
+// New workspaces dock history under the file pane and editor. Restore explicit layout choices below.
 const historyFullWidth = ref(true)
 const historyFiltersShown = ref(false)
 const historyMaximized = ref(false)
@@ -273,6 +256,7 @@ const branchInput = ref('')
 const conflictPath = ref<string>()
 const conflictDirty = ref(false)
 const gitRepo = git.repo
+const historyDockShown = computed(() => historyVisible.value && gitRepo.value !== null)
 const gitSnapshot = git.snapshot
 const gitChosen = git.chosen
 const gitCounts = computed(() => {
@@ -287,9 +271,35 @@ const gitCounts = computed(() => {
   }
 })
 const ws = useWorkspace()
-const documents = useDocuments()
+const documents = useDocuments(tab => gitSnapshot.value?.changes.some(change =>
+  change.conflict && projectGitPath(change.path) === tab.path) ?? false)
 const tree = useFileTree()
 const { tabs, active, second, loading, error } = documents
+
+// File tab actions always use the tab that opened the menu, including when that tab is inactive.
+type FileTabAction = 'close' | 'others' | 'all' | 'unmodified' | 'left' | 'right'
+  | 'copy-relative' | 'copy-absolute' | 'locate' | 'split-right' | 'history'
+const fileTabContext = shallowRef<{ tab: DocumentTab; x: number; y: number }>()
+const fileTabOptions = computed(() => {
+  const tab = fileTabContext.value?.tab
+  if (!tab) return []
+  return [
+    { label: '关闭', key: 'close', disabled: tab.saving },
+    { label: '关闭其他标签页', key: 'others', disabled: !tabs.value.some(item => item !== tab && !item.saving) },
+    { label: '关闭所有标签页', key: 'all', disabled: !tabs.value.some(item => !item.saving) },
+    { label: '关闭未修改的标签页', key: 'unmodified', disabled: !tabs.value.some(item => !item.dirty && !item.saving) },
+    { label: '关闭左侧标签页', key: 'left', disabled: !fileTabsToClose('left', tab).some(item => !item.saving) },
+    { label: '关闭右侧标签页', key: 'right', disabled: !fileTabsToClose('right', tab).some(item => !item.saving) },
+    { type: 'divider' as const, key: 'file-tab-divider' },
+    { label: '复制路径', key: 'copy-path', children: [
+      { label: '相对项目路径', key: 'copy-relative' },
+      { label: '绝对路径', key: 'copy-absolute' },
+    ] },
+    { label: '在项目文件中定位', key: 'locate' },
+    { label: '在右侧分屏打开', key: 'split-right', disabled: tabs.value.length < 2 },
+    { label: '查看文件版本历史', key: 'history', disabled: !git.repos.value.some(item => repositoryPath(tab.path, item)) },
+  ]
+})
 
 // Reveal the active tab after a file or comparison switches, without scrolling any ancestor pane.
 watch([active, selectedDiff, reviewComparison], async () => {
@@ -974,22 +984,39 @@ function closeDiff() {
   reviewComparison.value = undefined
 }
 
-/** Opens or collapses the bottom history panel for the current Git repository. */
+/** Toggles the current repository's dock visibility. Has no return value and keeps the history view state. */
 function toggleHistory() {
   historyVisible.value = !historyVisible.value
 }
 
-/** Resizes history using the current workspace height. Saved ratio stays independent of viewport size. */
-function resizeHistory(event: PointerEvent) {
+/** Hides the dock and focuses its reopen control after the close button disappears. Has no return value. */
+function closeHistory(): void {
+  historyVisible.value = false
+  workArea.value?.querySelector<HTMLElement>('[aria-label="Git 历史"]')?.focus({ preventScroll: true })
+}
+
+/** Captures a primary pointer drag and adjusts the history ratio without selecting editor text. Returns nothing. */
+function resizeHistory(event: PointerEvent): void {
   const handle = event.currentTarget
-  const area = workArea.value?.getBoundingClientRect()
-  if (!(handle instanceof HTMLElement) || !area || historyMaximized.value) return
-  const controller = new AbortController()
+  const area = workArea.value
+  const dock = handle instanceof HTMLElement ? handle.parentElement : null
+  if (event.button !== 0 || !event.isPrimary || !area || !dock || !(handle instanceof HTMLElement) || historyMaximized.value) return
+  // Cancel the implicit mouse press and any native text selection while the pointer owns the grip.
+  event.preventDefault()
+  handle.focus({ preventScroll: true })
   handle.setPointerCapture(event.pointerId)
+  const startY = event.clientY
+  const height = area.getBoundingClientRect().height
+  const startHeight = dock.getBoundingClientRect().height
+  const controller = new AbortController()
+  const { signal } = controller
+  area.addEventListener('selectstart', selection => selection.preventDefault(), { capture: true, signal })
   handle.addEventListener('pointermove', move => {
-    historyRatio.value = Math.max(0.22, Math.min(0.65, (area.bottom - move.clientY) / area.height))
-  }, { signal: controller.signal })
-  handle.addEventListener('lostpointercapture', () => controller.abort(), { once: true, signal: controller.signal })
+    if (move.pointerId === event.pointerId) {
+      historyRatio.value = Math.max(0.22, Math.min(0.65, (startHeight + startY - move.clientY) / height))
+    }
+  }, { signal })
+  handle.addEventListener('lostpointercapture', () => controller.abort(), { once: true, signal })
 }
 
 /** Resizes the dock in keyboard steps and consumes only its own navigation keys. */
@@ -1101,12 +1128,81 @@ function resolveConfirm(answer: boolean) {
   done?.(answer)
 }
 
-/** Closes one editor after confirming the fate of unsaved content. */
-async function closeTab(tab: DocumentTab) {
+/** Closes the specified editor after confirming unsaved changes. Resolves when the request is handled. */
+async function closeTab(tab: DocumentTab): Promise<void> {
   if (tab.saving) return
   if (tab.dirty && !(await confirmAction('放弃 ' + leaf(tab.path) + ' 的未保存修改？'))) return
+  if (!tab.saving) removeDocumentTab(tab)
+}
+
+/** Removes an approved tab and restores workbench focus state. Has no return value. */
+function removeDocumentTab(tab: DocumentTab): void {
   documents.remove(tab)
   if (focused.value === tab.path) focused.value = active.value
+}
+
+/** Opens a context menu at the pointer or on the tab bounds for a keyboard context request. Returns nothing. */
+function showFileTabMenu(tab: DocumentTab, event: MouseEvent): void {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const bounds = event.currentTarget.getBoundingClientRect()
+  const atPointer = event.clientX !== 0 || event.clientY !== 0
+  fileTabContext.value = { tab, x: atPointer ? event.clientX : bounds.left, y: atPointer ? event.clientY : bounds.bottom }
+}
+
+/** Returns the current group selected by a close action relative to the target tab. Reads tab order without changing it. */
+function fileTabsToClose(action: FileTabAction, tab: DocumentTab): DocumentTab[] {
+  const index = tabs.value.indexOf(tab)
+  if (index < 0) return []
+  switch (action) {
+    case 'others': return tabs.value.filter(item => item !== tab)
+    case 'all': return tabs.value
+    case 'unmodified': return tabs.value.filter(item => !item.dirty)
+    case 'left': return tabs.value.slice(0, index)
+    case 'right': return tabs.value.slice(index + 1)
+    default: return []
+  }
+}
+
+/** Confirms the affected unsaved tabs as one group. Leaves a newly changed or saving tab open. */
+async function closeFileTabs(group: DocumentTab[]): Promise<void> {
+  const candidates = group.filter(item => !item.saving)
+  const unsaved = new Set(candidates.filter(item => item.dirty))
+  if (unsaved.size && !(await confirmAction('关闭 ' + candidates.length + ' 个标签页，并放弃其中 ' + unsaved.size + ' 个文件的未保存修改？'))) return
+  for (const tab of candidates) {
+    if (!tab.saving && (!tab.dirty || unsaved.has(tab))) removeDocumentTab(tab)
+  }
+}
+
+/** Applies an action to the captured tab if it is still open. Resolves after any local action or confirmation. */
+async function applyFileTabAction(action: FileTabAction): Promise<void> {
+  const tab = fileTabContext.value?.tab
+  fileTabContext.value = undefined
+  if (!tab || !tabs.value.includes(tab)) return
+  switch (action) {
+    case 'close': await closeTab(tab); return
+    case 'copy-relative':
+    case 'copy-absolute': {
+      const root = ws.snapshot?.root
+      if (!root) return
+      const windowsRoot = root.replaceAll('/', '\\').replace(/\\$/, '')
+      const path = action === 'copy-relative' ? tab.path : windowsRoot + '\\' + tab.path.replaceAll('/', '\\')
+      try { await navigator.clipboard.writeText(path) } catch (failure) { report(failure) }
+      return
+    }
+    case 'locate': await locate(tab.path); return
+    case 'history': await showFileHistory(tab.path); return
+    case 'split-right': {
+      const partner = tabs.value.find(item => item.path === active.value && item !== tab) ?? tabs.value.find(item => item !== tab)
+      if (partner) {
+        filePreview.value = undefined
+        active.value = partner.path
+        second.value = tab.path
+        focused.value = tab.path
+      }
+      return
+    }
+    default: await closeFileTabs(fileTabsToClose(action, tab))
+  }
 }
 
 /** Opens or closes a secondary pane while keeping a separate editable tab in each pane. */
@@ -1271,21 +1367,30 @@ function persist(propagateFailure = false) {
   return propagateFailure ? write : lastPersist
 }
 
-/** Serializes local recovery writes. Clearing on confirmed close prevents discarded edits from returning. */
-function recoverable(clear = false) {
+/** Serializes recovery snapshots for the current window. Resolves after storage and can propagate errors on close. */
+function recoverable(propagateFailure = false): Promise<void> {
   if (!layoutReady) return lastRecovery
-  if (recoveryTimer) clearTimeout(recoveryTimer)
-  const drafts = clear ? [] : tabs.value.filter(tab => tab.dirty).map(tab => ({
-    path: tab.path, version: tab.info.version, text: tab.state.doc.toString(),
+  if (recoveryTimer !== undefined) clearTimeout(recoveryTimer)
+  recoveryTimer = undefined
+  // Take the snapshot as each write starts so overlapping edits don't queue copies of old buffers.
+  const write = lastRecovery.then(() => saveDrafts(tabs.value.filter(tab => tab.dirty).map(tab => ({
+    path: tab.path, version: tab.recoveryVersion ?? tab.info.version, text: tab.state.doc.toString(),
     encoding: tab.info.encoding, bom: tab.info.bom, eol: tab.info.eol,
-  }))
-  lastRecovery = lastRecovery.then(() => saveDrafts(drafts)).catch(report)
-  return lastRecovery
+  }))))
+  lastRecovery = write.catch(report)
+  return propagateFailure ? write : lastRecovery
+}
+
+/** Pauses disk writes while another operation owns the file decision. Has no return value. */
+function syncAutoSavePause(): void {
+  documents.pauseAutoSave(!layoutReady || closing || !!git.action.value || preparingCommit.value || confirmDialog.value ||
+    fileDialog.value || propertyDialog.value || !!conflictPath.value)
 }
 
 /** Initializes one workspace once its root is bound and restores the working layout. */
 async function initialize() {
   let preferredGit: string | undefined
+  let recoveredDrafts = false
   generated.value = behavior.value.showGenerated
   try { await tree.load() } catch (failure) { report(failure) }
   try {
@@ -1309,12 +1414,16 @@ async function initialize() {
     if (behavior.value.restoreTabs) {
       for (const position of layout.tabs) await documents.open(position.path, position, false)
     }
-    for (const draft of await recoverDrafts()) await documents.recover(draft)
+    const drafts = await recoverDrafts()
+    recoveredDrafts = drafts.length > 0
+    for (const draft of drafts) await documents.recover(draft)
     const restore = documents.find(layout.active ?? '') ?? tabs.value[0]
     active.value = restore?.path ?? ''
     if (layout.second !== active.value) second.value = documents.find(layout.second ?? '')?.path ?? ''
   } catch (failure) { report(failure) }
   layoutReady = true
+  syncAutoSavePause()
+  if (recoveredDrafts) void recoverable()
   void git.discover(preferredGit)
   try { await startWatcher() } catch (failure) { status.value = '文件监听不可用。聚焦窗口或手动刷新可核对磁盘。' + errorMessage(failure) }
 }
@@ -1331,22 +1440,31 @@ function captionAction(action: 'minimize' | 'maximize' | 'close') {
 async function closeWindow() {
   if (closing) return
   closing = true
+  syncAutoSavePause()
   try {
     if (settingsPanel.value && !(await settingsPanel.value.canClose())) return
     if (git.action.value && !(await confirmAction('关闭窗口将取消正在运行的 Git 任务。请重新打开仓库核对已发生的变更。'))) return
     if (git.action.value) git.cancel()
-    if (tabs.value.some(tab => tab.saving)) { status.value = '请等文件保存完成。'; return }
     if (conflictDirty.value && !(await confirmAction('关闭窗口并放弃当前未经保存的冲突解决草稿？'))) return
-    if (tabs.value.some(tab => tab.dirty) && !(await confirmAction('关闭窗口并放弃未保存的改动？'))) return
+    if (!git.action.value && !preparingCommit.value) await documents.flushAutoSave()
+    if (tabs.value.some(tab => tab.dirty)) {
+      await recoverable(true)
+      if (!(await confirmAction('有文件未能保存到磁盘。恢复草稿已保留，仍要关闭窗口吗？'))) return
+    }
     await persist()
     await recoverable(true)
     await closeWorkspace()
   } catch (failure) { report(failure) }
-  finally { closing = false }
+  finally { closing = false; syncAutoSavePause() }
 }
 
 /** Handles project shortcuts independently of the active input component. */
 function keyboard(event: KeyboardEvent) {
+  if (event.key === 'Escape' && fileTabContext.value) {
+    fileTabContext.value = undefined
+    event.preventDefault()
+    return
+  }
   if (event.defaultPrevented || event.isComposing || settingsOpen.value || confirmDialog.value || quickSearchOpen.value ||
       advancedOpen.value || branchesOpen.value || remotesOpen.value || syncOperation.value || branchDialog.value || conflictPath.value || fileDialog.value || propertyDialog.value || compareDialog.value || blameDialog.value) return
   const key = event.key.toLowerCase()
@@ -1429,10 +1547,13 @@ watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.va
   if (layoutTimer) clearTimeout(layoutTimer)
   layoutTimer = setTimeout(() => { void persist() }, 500)
 })
-watch(() => tabs.value.map(tab => [tab.path, tab.dirty, tab.state.doc]), () => {
-  if (!layoutReady || closing) return
-  if (recoveryTimer) clearTimeout(recoveryTimer)
-  recoveryTimer = setTimeout(() => { void recoverable() }, 900)
+watch(() => [git.action.value, gitSnapshot.value?.stamp, preparingCommit.value, confirmDialog.value, fileDialog.value, propertyDialog.value, conflictPath.value,
+  tabs.value.some(tab => tab.composing)], syncAutoSavePause)
+watch(() => tabs.value.filter(tab => tab.dirty).flatMap(tab => [tab.path, tab.recoveryVersion ?? tab.info.version, tab.state.doc]), (drafts, previous) => {
+  if (!layoutReady || closing || recoveryTimer !== undefined ||
+    (drafts.length === previous.length && drafts.every((item, index) => item === previous[index]))) return
+  // Keep a recovery deadline even during uninterrupted editing. Selection-only updates require no write.
+  recoveryTimer = setTimeout(() => { void recoverable() }, 200)
 })
 onMounted(async () => {
   window.addEventListener('keydown', keyboard)
@@ -1460,6 +1581,7 @@ onMounted(async () => {
   await ws.refresh()
 })
 onBeforeUnmount(() => {
+  documents.pauseAutoSave(true)
   if (layoutTimer) clearTimeout(layoutTimer)
   if (recoveryTimer) clearTimeout(recoveryTimer)
   subscriptions.forEach(unlisten => unlisten())
@@ -1531,9 +1653,8 @@ onBeforeUnmount(() => {
         @close="status = ''; error = ''; ws.error = ''">{{ error || status || ws.error }}</NAlert>
 
       <main v-if="ws.snapshot" ref="workArea" class="main" :style="historyDockStyle"
-        :class="{ 'main-with-history': gitRepo !== null, 'history-expanded': historyVisible && gitRepo !== null,
-          'history-maximized': historyMaximized && gitRepo !== null,
-          'sidebar-beside-history': gitRepo !== null && sidebarShown && !historyFullWidth && !overlaySidebar && !historyMaximized }">
+        :class="{ 'history-expanded': historyDockShown, 'history-maximized': historyDockShown && historyMaximized,
+          'sidebar-beside-history': historyDockShown && sidebarShown && !historyFullWidth && !overlaySidebar && !historyMaximized }">
         <!-- The rail switches a single side pane without taking focus from the editor or the history dock. -->
         <nav class="workbench-rail" :style="regions.tools" aria-label="工作区工具">
           <NButton quaternary class="rail-button" aria-label="项目文件" :aria-pressed="sidebarShown && !search && !gitVisible && !reviewVisible" @click="switchTool('files')">
@@ -1554,7 +1675,7 @@ onBeforeUnmount(() => {
         </nav>
         <NSplit class="workbench-split" :class="{ 'sidebar-overlay': overlaySidebar, 'sidebar-collapsed': !sidebarShown }"
           :size="sidebarShown ? shownSidebarSize : '0px'" :disabled="!sidebarShown || compactSidebar" min="160px" max="460px"
-          :style="regions.divider" :resize-trigger-size="4" @update:size="(value: string | number) => { if (!compactSidebar) sideSize = value }">
+          :style="regions.divider" :resize-trigger-size="1" @update:size="(value: string | number) => { if (!compactSidebar) sideSize = value }">
           <template #1>
             <GitReview v-if="reviewOpened" v-show="sidebarShown && reviewVisible" :opened="sidebarShown && reviewVisible" ref="reviewPanel" :style="regions.git" :git="git"
               :generation="reviewGeneration" :dirty="dirtyPaths" :confirm="confirmAction" :path-for="projectGitPath" :mark-in-diff="!!reviewComparison"
@@ -1563,7 +1684,8 @@ onBeforeUnmount(() => {
               :style="regions.files" :directory="searchScope"
               :default-glob="behavior.searchGlob" @result="showHit" />
             <GitPanel v-if="gitPanelOpened" v-model:professional="professionalCommit" v-show="sidebarShown && gitVisible && !reviewVisible && !search" :style="regions.git" :git="git" :dirty="dirtyPaths" :path-for="projectGitPath"
-              :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" @history="showChangeHistory" @review="toggleReview" />
+              :confirm="confirmAction" @diff="showDiff" @open="choose" @advanced="openAdvanced()" @conflict="openConflict" @history="showChangeHistory"
+              @review="toggleReview" @preparing-commit="preparingCommit = $event" />
             <aside v-show="sidebarShown && !reviewVisible && !search && !gitVisible" class="files" :style="regions.files" aria-label="项目文件">
               <div class="file-controls panel-heading">
                 <h2>项目文件</h2>
@@ -1598,13 +1720,13 @@ onBeforeUnmount(() => {
           <template #2>
             <div class="central-stack">
             <!-- Editing and comparisons share a track while retaining independent active tabs. -->
-            <div class="central-tab-strip" :style="regions.tabs">
-              <div class="tab-scroll-shell" @wheel="scrollTabs">
+            <div v-if="comparisonActive || tabs.length" class="central-tab-strip" :style="regions.tabs">
+              <div class="tab-scroll-shell">
               <!-- The overlay scrollbar mirrors the real strip and does not consume tab height. -->
               <div v-if="tabHasOverflow" ref="tabScrollbar" class="tab-scrollbar" aria-hidden="true">
                 <div :style="{ width: tabScrollWidth + 'px' }" />
               </div>
-              <div ref="tabTrack" class="document-bar tab-bar" :aria-label="comparisonActive ? '比较标签' : '打开的标签'" @scroll="syncTabScrollbar">
+              <div ref="tabTrack" class="document-bar tab-bar" data-wheel-horizontal :aria-label="comparisonActive ? '比较标签' : '打开的标签'" @scroll="syncTabScrollbar">
                 <template v-if="comparisonActive">
                   <NButton quaternary size="small" class="tab-return" @click="closeDiff">
                     <template #icon><NIcon :component="FileCode" /></template>编辑器
@@ -1627,7 +1749,8 @@ onBeforeUnmount(() => {
                     </NButton>
                   </div>
                 </template>
-                <div v-for="tab in comparisonActive ? [] : tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }">
+                <div v-for="tab in comparisonActive ? [] : tabs" :key="tab.path" class="editor-tab" :class="{ active: active === tab.path }"
+                  @contextmenu.prevent="showFileTabMenu(tab, $event)">
                   <NButton quaternary size="small" :title="tab.path" :aria-current="active === tab.path ? 'page' : undefined" @click="choose(tab.path)">
                     <template #icon><FileTypeIcon :path="tab.path" /></template>
                     <span class="file-name">{{ leaf(tab.path) }}</span>
@@ -1674,10 +1797,9 @@ onBeforeUnmount(() => {
                   </template>
                 </nav>
                 <div class="editor-command-actions">
-                  <NButton size="tiny" secondary :loading="current.saving" :disabled="current.info.preview || !!current.external"
-                    @click="documents.save(current)">
-                    <template #icon><NIcon :component="Save" /></template>保存
-                  </NButton>
+                  <span v-if="current.dirty || current.saving" class="side-note editor-save-status" aria-live="polite">
+                    {{ current.saving ? '正在保存' : current.external || current.saveProblem ? '有未保存的修改' : '等待自动保存' }}
+                  </span>
                   <NButton quaternary size="tiny" title="在当前文件中查找 (Ctrl+F)" aria-label="查找" @click="fileSearchNonce++">
                     <NIcon :component="Search" />
                   </NButton>
@@ -1711,8 +1833,20 @@ onBeforeUnmount(() => {
                   <NButton v-if="current.external === 'changed'" size="tiny" @click="overwrite">确认覆盖</NButton>
                 </div>
               </NAlert>
-              <div v-if="!primary && !filePreview" class="editor-empty">
-                {{ gitVisible ? '选择一个变更文件查看差异' : '选择文件以读取内容' }}
+              <NAlert v-if="!filePreview && current?.saveProblem && !current.external" type="warning" class="notice">
+                自动保存失败。{{ current.saveProblem }}
+                <NButton size="tiny" @click="openProperties">文件编码和换行</NButton>
+              </NAlert>
+              <!-- Offer the editor's real file and project-search shortcuts before a document is opened. -->
+              <div v-if="!primary && !filePreview" class="editor-empty" aria-label="快速导航">
+                <div class="editor-empty-actions">
+                  <NButton quaternary size="small" @click="quickSearchOpen = true">
+                    <NIcon :component="FileCode" /><span>查找文件</span><kbd>Ctrl+P</kbd>
+                  </NButton>
+                  <NButton quaternary size="small" @click="openSearch()">
+                    <NIcon :component="Search" /><span>在项目中搜索</span><kbd>Ctrl+Shift+F</kbd>
+                  </NButton>
+                </div>
               </div>
               <div v-if="primary" v-show="!filePreview" class="editors">
                 <NSplit v-if="secondary" :size="splitSize" :min="0.2" :max="0.8" @update:size="value => splitSize = value">
@@ -1733,20 +1867,16 @@ onBeforeUnmount(() => {
         </NSplit>
         <BlameDialog v-if="blameDialog && blameDocument && current" :document="blameDocument" :text="current.state.doc.toString()"
           :generation="historyGeneration" @close="blameDialog = false" @select="(oid, original) => showFileHistory(undefined, oid, original)" />
-        <section v-if="gitRepo !== null" class="history-dock" :style="regions.history" aria-label="版本历史工具区">
-          <div v-if="historyVisible && !historyMaximized" class="history-resizer" tabindex="0" role="separator" aria-label="调整历史高度"
+        <!-- Keep query and selection state when hidden, and give the entire bottom row back to the editor. -->
+        <section v-if="gitRepo !== null && historyOpened" v-show="historyDockShown" class="history-dock" :style="regions.history" aria-label="版本历史工具区">
+          <div v-if="!historyMaximized" class="history-resizer" tabindex="0" role="separator" aria-label="调整历史高度"
             aria-orientation="horizontal" :aria-valuenow="Math.round(historyRatio * 100)" :aria-valuemin="22" :aria-valuemax="65"
             @pointerdown="resizeHistory" @keydown="resizeHistoryByKey" />
-          <div v-if="!historyVisible" class="history-dock-heading">
-            <NButton quaternary size="small" :aria-expanded="false" @click="toggleHistory">
-              <template #icon><NIcon :component="History" /></template>版本历史
-            </NButton>
-          </div>
-          <GitHistory v-if="historyOpened" v-show="historyVisible" v-model:filters-shown="historyFiltersShown"
+          <GitHistory v-model:filters-shown="historyFiltersShown"
             :opened="historyVisible" :repo="gitRepo" :repository-root="gitChosen?.root" :remotes="git.refs.value?.remotes" :branch="gitSnapshot?.branch" :target="historyTarget"
             :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :details-style="regions.details"
             :navigation="historyNavigation" @ref-menu="showBranchContext"
-            @close="historyVisible = false" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">
+            @close="closeHistory" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">
             <template #heading>
               <NButton quaternary size="small" class="history-title" :aria-expanded="historyVisible" @click="toggleHistory">
                 <template #icon><NIcon :component="History" /></template>版本历史
@@ -1850,6 +1980,9 @@ onBeforeUnmount(() => {
         <span v-if="gitSnapshot?.branch" class="status-branch" :title="gitSnapshot.branch"><NIcon :component="GitBranch" /> {{ gitSnapshot.branch }}</span>
       </footer>
 
+      <!-- Reuse the application menu component and its themed surface for pointer and keyboard access. -->
+      <NDropdown trigger="manual" :options="fileTabOptions" :show="!!fileTabContext" :x="fileTabContext?.x" :y="fileTabContext?.y"
+        @clickoutside="fileTabContext = undefined" @select="applyFileTabAction" />
       <QuickSearch v-if="quickSearchOpen" :recent="recentFiles" :style="[styles, regions.overlay]" @close="quickSearchOpen = false" @open="openQuickResult" />
       <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
         :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"

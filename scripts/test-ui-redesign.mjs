@@ -195,7 +195,7 @@ async function verifyFolderClicks(page) {
 }
 
 /** Catalogs the live editor, Git menu and history dock on the same real fixture. */
-async function initialWorkflow(page, root, appId) {
+async function initialWorkflow(page, root) {
   const restoredWidth = await page.evaluate('innerWidth')
   await clickSelector(page, '.caption-controls [aria-label="最大化或还原窗口"]')
   await until('native maximize', () => page.evaluate('innerWidth > ' + (restoredWidth + 24)))
@@ -205,10 +205,7 @@ async function initialWorkflow(page, root, appId) {
   await openFile(page, 'legacy.txt')
   assert.match(await page.evaluate('document.querySelector(".encoding").textContent'), /UTF-16LE/)
   await edit(page, '原编码已保存\n')
-  await native('close', ['-AppId', String(appId)])
-  await waitText(page, '关闭窗口并放弃未保存的改动')
-  await click(page, '取消', '.n-dialog button')
-  await click(page, '保存')
+  // Healthy edits now save automatically. Conflicting close recovery has its own fixture.
   await until('original bytes persisted', async () => {
     const doc = await invoke(page, 'read_document', { name: 'legacy.txt' })
     return doc.encoding === 'UTF-16LE' && doc.bom && doc.eol === 'CRLF' && doc.text.includes('原编码已保存')
@@ -295,8 +292,8 @@ async function initialWorkflow(page, root, appId) {
   await until('history spans the workspace when requested', () => page.evaluate('!document.querySelector(".sidebar-beside-history")'))
   await click(page, '横跨工作区')
   await until('workspace restores its full-height sidebar', () => page.evaluate('!!document.querySelector(".sidebar-beside-history")'))
-  await click(page, '版本历史')
-  await click(page, '版本历史')
+  await clickSelector(page, 'button[aria-label="关闭历史"]')
+  await clickSelector(page, 'button[aria-label="Git 历史"]')
   await waitText(page, 'Merge feature')
   await openFile(page, 'feature.txt')
   await clickSelector(page, '[aria-label^="定位归因提交 "]')
@@ -315,7 +312,7 @@ async function initialWorkflow(page, root, appId) {
   await waitText(page, '保存 Stash')
   await capture(page, 'git-stash')
   await clickSelector(page, '.git-advanced-dialog .n-card-header__close')
-  await click(page, '版本历史')
+  await clickSelector(page, 'button[aria-label="关闭历史"]')
 }
 
 /** Asserts that the scoped canvas has painted real source, or yields its space on a narrow layout. */
@@ -333,7 +330,7 @@ async function verifyOverview(page, selector, visible) {
 /** Compares two real layers, verifies Git index confirmation, and opens a read-only review. */
 async function gitWorkflow(page, root) {
   await viewport(page, 1672, 941)
-  await click(page, '版本历史')
+  await clickSelector(page, 'button[aria-label="Git 历史"]')
   // Use the real working-tree Java diff for D02 while the long-line matrix above covers overflow.
   await until('working Java comparison row', () => page.evaluate(`(() => {
     const item = [...document.querySelectorAll('.git-file')].find(node => node.title.endsWith('UserService.java'))
@@ -596,7 +593,7 @@ try {
   const { page } = round
   await waitText(page, 'Long.md')
   if (verify) await verifyFolderClicks(page)
-  if (workflow) await initialWorkflow(page, root, round.app.pid)
+  if (workflow) await initialWorkflow(page, root)
   await clickSelector(page, '[aria-label="Git 历史"]')
   await waitText(page, 'Merge feature')
   await clickSelector(page, '[aria-label="Git 变更"]')

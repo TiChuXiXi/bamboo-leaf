@@ -222,9 +222,10 @@ async function verifyCommit(page, data) {
   })()`))
   await until('actual working Diff', () => page.evaluate('document.querySelector(".git-diff-host")?.innerText.includes("edited notes")'))
   await select(page, 'button[aria-label="关闭 Diff"]')
-  await edit(page, 'unsaved editor data')
   await input(page, 'input[placeholder="提交说明"]', 'Submit only the selected notes')
   await capture(page, 'ordinary-commit')
+  // Start confirmation while the edit is still in the auto-save debounce interval.
+  await edit(page, 'unsaved editor data')
   await click(page, '提交', '.git-commit-actions button')
   await waitText(page, '这些文件有未保存内容')
   await writeFile(join(local, 'notes.txt'), 'external change while confirming\n')

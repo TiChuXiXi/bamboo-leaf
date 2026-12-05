@@ -16,7 +16,7 @@ use windows_sys::Win32::{
             HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, RemovePropW, SM_CXPADDEDBORDER,
             SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
             SetPropW, SetWindowPos, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_NCCALCSIZE,
-            WM_NCDESTROY, WM_NCHITTEST,
+            WM_NCDESTROY, WM_NCHITTEST, WVR_REDRAW,
         },
     },
 };
@@ -114,7 +114,13 @@ unsafe extern "system" fn frame(
             // The invisible maximized border lies outside the monitor's work area.
             // In restored mode leave a thin visible frame and handle resizing below.
             (*rect).top = top + if IsZoomed(hwnd) != 0 { border } else { 1 };
-            return 0;
+            // The toolbar follows the changing right edge. Redraw it in the new client rectangle
+            // instead of preserving the previous pixels at their old horizontal position.
+            return if wparam != 0 {
+                WVR_REDRAW as LRESULT
+            } else {
+                0
+            };
         }
 
         if message == WM_NCHITTEST {

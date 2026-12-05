@@ -49,6 +49,7 @@
 
 出处：[设计 §4](docs/design/CODE_WORKSPACE_DESIGN.md#4-总体架构与工程结构)、[§7](docs/design/CODE_WORKSPACE_DESIGN.md#7-本地数据接口与状态模型)、[§8](docs/design/CODE_WORKSPACE_DESIGN.md#8-性能稳定性与数据安全)；具体安全和主题约束见[跨任务决定](.project-memory/memory.md)。
 
+- **工作台交互。** [工作区布局和文件标签菜单](src/App.vue)、[通用滚轮](src/smooth-scroll.ts)、[Windows 窗口框架](src-tauri/src/window_frame.rs)、[自动保存与草稿复验](docs/acceptance/GIT_UX.md#2026-12-05-工作台交互与自动保存复验)。
 - **M1 实现入口。** [文件树](src/file-tree.ts)、[标签文档控制](src/documents.ts)、[分屏视图](src/EditorPane.vue)、[搜索界面](src/SearchPanel.vue)、[原生目录与保存](src-tauri/src/files.rs)、[监听](src-tauri/src/watch.rs)、[搜索服务](src-tauri/src/search.rs)、[布局](src-tauri/src/settings.rs)、[草稿恢复](src-tauri/src/drafts.rs)与 [M1 验收](docs/acceptance/M1.md)。
 
 - **M2 实现入口。** [Git 仓库、状态与原生写入](src-tauri/src/git.rs)、[Git 与 ripgrep 进程](src-tauri/src/local_tools.rs)、[Git 窗口状态](src/git-workspace.ts)、[变更面板](src/GitPanel.vue)、[只读 Diff](src/GitDiff.vue)、[隔离桌面验收](scripts/test-m2-desktop.mjs)与 [M2 实现决定](docs/adr/0003-m2-git.md)。

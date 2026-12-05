@@ -23,15 +23,13 @@ try {
   await click(page, 'GBK 中文.txt', '.n-tree-node-content')
   await until('GBK fixture text', () => page.evaluate('document.querySelector(".cm-content")?.innerText.includes("中文编码测试")'))
   timings.openMs = performance.now() - opened
-  await click(page, '保存')
   assert.deepEqual(await readFile(gbk), original)
   await edit(page, '代码工作台修改\n')
-  await click(page, '保存')
   await until('GBK CRLF bytes on disk', async () => {
     const bytes = await readFile(gbk)
     return new TextDecoder('gbk').decode(bytes) === '代码工作台修改\r\n'
   })
-  console.log('PASS GBK editor, unchanged save, original encoding and CRLF')
+  console.log('PASS GBK editor, unedited file left intact, auto-save preserves encoding and CRLF')
 
   await edit(page, '本地未保存')
   await writeFile(gbk, Buffer.from([214, 208, 206, 196, 13, 10]))
@@ -94,22 +92,20 @@ try {
   console.log('PASS recent-project reopening, tab restoration and normal window exit')
   await click(round.page, 'UTF-8 中文.txt', '.editor-tab button')
   await edit(round.page, '异常退出恢复样本')
-  await pause(2000)
-  // Simulate a crash only for this test process, after the recovery buffer's write interval.
+  await until('automatic save reached disk', async () =>
+    (await readFile(join(fixture.Ordinary, 'UTF-8 中文.txt'), 'utf8')).includes('异常退出恢复样本'))
+  // Interrupt only this fixture process to verify the automatically saved edit survives. The dedicated auto-save test covers unsaved recovery.
   round.app.kill()
   await until('fixture process exit', () => round.app.exitCode !== null || round.app.signalCode !== null)
   round.page.close()
   tracked.delete(round.app)
 
   round = await launch(fixture.Ordinary)
-  await until('recovered crash buffer', () => round.page.evaluate(
-    'document.querySelector(".cm-content")?.innerText.includes("异常退出恢复样本") && document.querySelector(".tab-bar [aria-label=未保存]")',
+  await until('automatically saved text reopened', () => round.page.evaluate(
+    'document.querySelector(".cm-content")?.innerText.includes("异常退出恢复样本") && !document.querySelector(".tab-bar [aria-label=未保存]")',
   ))
-  await click(round.page, '保存')
-  await until('saved recovered text', async () =>
-    (await readFile(join(fixture.Ordinary, 'UTF-8 中文.txt'), 'utf8')).includes('异常退出恢复样本'))
   await close(round)
-  console.log('PASS dirty crash recovery, explicit disk save and normal close')
+  console.log('PASS auto-saved contents survive process interruption and reopen')
 } finally {
   await cleanup()
 }

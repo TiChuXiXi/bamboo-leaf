@@ -120,7 +120,7 @@ button { font: inherit; }
 }
 .main, .main .n-split-pane-1, .main .n-split-pane-2 { overflow: hidden; }
 .main > .n-split { height: 100%; }
-.files { height: 100%; padding: 12px 10px; background: var(--panel); }
+.files { --file-pane-padding-inline: 10px; height: 100%; padding: 12px var(--file-pane-padding-inline); background: var(--panel); }
 .file-button { width: 100%; justify-content: flex-start; margin-bottom: 2px; }
 .file-button > .n-button__content { min-width: 0; }
 .file-button.selected { background: var(--selected); }
@@ -129,7 +129,14 @@ button { font: inherit; }
 .document-bar { height: 36px; border-bottom: 1px solid var(--border); }
 .dirty { color: var(--warning); }
 .notice { margin: 8px; }
-.editor-empty { padding: 14px 16px; }
+/* Center useful actions on the existing editor surface, including custom themes and wallpaper. */
+.editor-empty { display: grid; flex: 1; min-height: 0; place-items: center; padding: 16px; overflow: auto; }
+.editor-empty-actions { display: grid; gap: 6px; max-width: 100%; }
+.editor-empty-actions .n-button { justify-content: flex-start; color: var(--muted); }
+.editor-empty-actions .n-button__content { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; width: 100%; text-align: start; }
+.editor-empty-actions kbd { color: var(--accent); font: 12px var(--mono); }
+/* Keep the automatic-save status on one line beside the existing editor controls. */
+.editor-save-status { white-space: nowrap; font-size: 12px; }
 .editor-host { flex: 1; min-height: 0; overflow: hidden; }
 .status {
   min-height: 28px;
@@ -147,7 +154,9 @@ button { font: inherit; }
 
 /* Project navigation, tabs, split panes and bounded search results share workbench tokens. */
 .files { display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
-.project-tree { flex: 1; min-height: 0; }
+/* Extend the scrolling viewport to the divider while keeping the tree header and filter inset. */
+.files > .project-tree { flex: 1; min-height: 0; width: calc(100% + var(--file-pane-padding-inline)); }
+.files .project-tree > .n-scrollbar-rail.n-scrollbar-rail--vertical--right { right: 0; }
 .project-tree .n-tree-node-content { min-width: 0; }
 .project-tree .n-tree-node-content__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-controls, .actions, .search-options { display: flex; align-items: center; gap: 6px; }
@@ -343,6 +352,9 @@ button { font: inherit; }
 .git-panel, .git-history { background-color: var(--region-surface, var(--panel)); }
 .history-details { background-color: var(--region-surface, var(--editor)); }
 .main > .n-split > .n-split__resize-trigger-wrapper .n-split__resize-trigger { background: var(--border); }
+/* Extend the thin divider's drag target into the editor so the tree scrollbar remains clickable. */
+.workbench-split:not(.sidebar-overlay) > .n-split__resize-trigger-wrapper { position: relative; z-index: 1; }
+.workbench-split:not(.sidebar-overlay) > .n-split__resize-trigger-wrapper::after { content: ''; position: absolute; inset-block: 0; inset-inline: 0 -5px; }
 
 /* Bound local previews and review controls to the existing scroll areas. */
 .project-preview { flex: 1; display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
@@ -463,9 +475,11 @@ button { font: inherit; }
 .status { overflow: auto hidden; white-space: nowrap; }
 .status > * { flex: none; }
 
-/* Keep the history dock mounted while collapsed. Its controls and columns share the available space. */
-.main-with-history { --history-slot: 30px; grid-template-rows: minmax(0, 1fr) var(--history-slot); }
-.main.history-expanded { --history-slot: max(180px, var(--history-ratio)); }
+/* Only a visible history dock occupies a grid row. The file and editor panes use the space when it is closed. */
+.main.history-expanded {
+  --history-slot: max(180px, var(--history-ratio));
+  grid-template-rows: minmax(0, 1fr) var(--history-slot);
+}
 /* History sits below the editor when docked beside the sidebar. Keep the tree full-height in that layout. */
 .sidebar-beside-history > .workbench-split { grid-row: 1 / -1; }
 .sidebar-beside-history .central-stack { height: calc(100% - var(--history-slot)); }
@@ -481,20 +495,13 @@ button { font: inherit; }
   min-width: 0;
   min-height: 0;
   margin-inline-start: var(--history-inset, 0);
-  border-block-start: 1px solid var(--border);
   background: var(--region-surface, var(--panel));
   container-type: inline-size;
 }
-.history-resizer { height: 4px; flex: none; touch-action: none; cursor: ns-resize; background: var(--border); }
-.history-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-.history-dock-heading {
-  display: flex;
-  min-height: 29px;
-  flex: none;
-  justify-content: space-between;
-  align-items: center;
-  padding-inline: 4px;
-}
+/* Keep the horizontal divider thin and extend its hit area into the editor above it. */
+.history-resizer { position: relative; z-index: 1; height: 1px; flex: none; touch-action: none; cursor: ns-resize; background: var(--border); }
+.history-resizer::after { content: ''; position: absolute; inset: -4px 0 0; }
+.history-resizer:focus-visible { outline: none; background: var(--accent); }
 .history-dock > .git-history { flex: 1 1 auto; border: 0; }
 .history-main-toolbar { min-height: 43px; padding-inline: 9px; gap: 9px; }
 .history-title.n-button { font-size: 16px; font-weight: 650; padding-inline-start: 4px; }

@@ -90,7 +90,10 @@ function updateBlame() {
 /** Releases the pane view and stores its scroll offset in the owning tab. */
 function unmount() {
   languageRequest++
-  if (view && owner) owner.scroll = view.scrollDOM.scrollTop
+  if (view && owner) {
+    owner.scroll = view.scrollDOM.scrollTop
+    owner.composing = false
+  }
   view?.destroy()
   view = undefined
   owner = undefined
@@ -181,7 +184,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="editor-pane" @focusin="tab && emit('focus', tab)">
+  <!-- Keep disk auto-save behind the IME composition boundary; recovery may still checkpoint edits. -->
+  <div class="editor-pane" @focusin="tab && emit('focus', tab)"
+    @compositionstart="tab && (tab.composing = true)" @compositionend="tab && (tab.composing = false)">
     <div v-if="!tab" class="editor-empty">选择文件以读取内容</div>
     <div ref="host" class="editor-host" />
   </div>

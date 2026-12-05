@@ -14,6 +14,9 @@ export interface DocumentTab {
   base: string
   dirty: boolean
   saving: boolean
+  composing?: boolean
+  saveProblem?: string
+  recoveryVersion?: string
   external: 'changed' | 'deleted' | ''
   readEncoding?: string
   revision: number
@@ -22,8 +25,12 @@ export interface DocumentTab {
   wrapped: boolean
 }
 
-/** Creates the tab controller for one window. File actions use versioned IPC and retain local edits on failure. */
-export function useDocuments() {
+// Group keystrokes while still saving periodically during continuous typing.
+const saveIdleMs = 750
+const saveMaximumDelayMs = 2500
+
+/** Creates the window's tab controller. The protection callback may postpone saves during Git operations. */
+export function useDocuments(isProtected: (tab: DocumentTab) => boolean) {
   const tabs = shallowRef<DocumentTab[]>([])
   const active = ref('')
   const second = ref('')
@@ -32,6 +39,62 @@ export function useDocuments() {
   const opening = new Map<string, Promise<DocumentTab | undefined>>()
   const recheckAfterSave = new Set<DocumentTab>()
   let selection = 0
+  let autoSavePaused = true
+  let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduled = new Map<DocumentTab, { firstEdit: number; due: number }>()
+  const writing = new Map<DocumentTab, Promise<boolean>>()
+
+  /** Returns whether the tab can be saved to disk without further user approval. Has no side effects. */
+  function canAutoSave(tab: DocumentTab): boolean {
+    return tab.dirty && !tab.saving && !tab.composing && !tab.external && !tab.info.preview && !tab.info.readOnly && !isProtected(tab)
+  }
+
+  /** Arms the earliest eligible write and stops the timer while a file action is pending. Returns nothing. */
+  function armAutoSave(): void {
+    if (autoSaveTimer !== undefined) clearTimeout(autoSaveTimer)
+    autoSaveTimer = undefined
+    if (autoSavePaused || writing.size) return
+    let next: DocumentTab | undefined
+    let due = Infinity
+    for (const [tab, time] of scheduled) {
+      if (time.due >= due || !canAutoSave(tab)) continue
+      due = time.due
+      next = tab
+    }
+    if (!next) return
+    const tab = next
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = undefined
+      if (canAutoSave(tab)) void save(tab, {}, true)
+      else armAutoSave()
+    }, Math.max(0, due - performance.now()))
+  }
+
+  /** Updates the target tab's deadline without extending a long typing burst indefinitely. Has no return value. */
+  function queueAutoSave(tab: DocumentTab): void {
+    if (!tab.dirty || tab.external || tab.info.preview || tab.info.readOnly) {
+      scheduled.delete(tab)
+    } else {
+      const now = performance.now()
+      const firstEdit = scheduled.get(tab)?.firstEdit ?? now
+      scheduled.set(tab, { firstEdit, due: Math.min(now + saveIdleMs, firstEdit + saveMaximumDelayMs) })
+    }
+    armAutoSave()
+  }
+
+  /** Sets the automatic write pause and rechecks deadlines or per-file Git protection. Returns nothing. */
+  function pauseAutoSave(paused: boolean): void {
+    autoSavePaused = paused
+    armAutoSave()
+  }
+
+  /** Joins pending writes and attempts each eligible dirty tab once before normal window closure. */
+  async function flushAutoSave(): Promise<void> {
+    await Promise.all(writing.values())
+    for (const tab of [...tabs.value]) {
+      if (canAutoSave(tab)) await save(tab, {}, true)
+    }
+  }
 
   /** Returns the tab owning path, if currently open. Performs no I/O. */
   const find = (path: string) => tabs.value.find(tab => tab.path === path)
@@ -84,10 +147,15 @@ export function useDocuments() {
   async function recover(draft: Draft) {
     const tab = await open(draft.path, undefined, false)
     if (tab) {
-      const changed = tab.info.version !== draft.version
       const original = tab.state.doc
+      // A crash may have happened after the file write and before its recovery record was cleared.
+      if (original.toString() === draft.text) return
+      if (tab.info.version !== draft.version) {
+        tab.external = 'changed'
+        // Subsequent recovery checkpoints must keep the version the edit was originally based on.
+        tab.recoveryVersion = draft.version
+      }
       update(tab, tab.state.update({ changes: { from: 0, to: original.length, insert: draft.text } }).state)
-      if (changed) tab.external = 'changed'
       return
     }
     if (tabs.value.length >= 24) return
@@ -105,15 +173,30 @@ export function useDocuments() {
   function update(tab: DocumentTab, state: EditorState) {
     const changed = !state.doc.eq(tab.state.doc)
     tab.state = markRaw(state)
-    if (changed) tab.dirty = state.doc.toString() !== tab.base
+    if (changed) {
+      tab.dirty = state.doc.toString() !== tab.base
+      queueAutoSave(tab)
+    }
   }
 
-  /** Returns whether a scoped save finished. On error, leaves the editor state and base intact. */
-  async function save(tab: DocumentTab, options: Partial<SaveInput> = {}) {
-    if (tab.saving) return false
-    if (!options.newFile && (tab.external || tab.info.preview)) return false
+  /** Starts a scoped write and returns its result. Automatic writes report failure on their own tab. */
+  function save(tab: DocumentTab, options: Partial<SaveInput> = {}, automatic = false): Promise<boolean> {
+    if (tab.saving || (!options.newFile && (tab.external || tab.info.preview))) return Promise.resolve(false)
+    scheduled.delete(tab)
+    const write = writeTab(tab, options, automatic)
+    writing.set(tab, write)
+    void write.then(written => {
+      writing.delete(tab)
+      if (written && tab.dirty && !scheduled.has(tab)) queueAutoSave(tab)
+      else armAutoSave()
+    })
+    return write
+  }
+
+  /** Writes the tab's current snapshot. Returns whether it committed and preserves newer edits or errors in memory. */
+  async function writeTab(tab: DocumentTab, options: Partial<SaveInput>, automatic: boolean): Promise<boolean> {
     tab.saving = true
-    error.value = ''
+    if (!automatic) error.value = ''
     const text = tab.state.doc.toString()
     try {
       const info = await writeDocument({
@@ -122,6 +205,8 @@ export function useDocuments() {
       if (!options.newFile) {
         tab.info = info
         tab.base = text
+        tab.saveProblem = undefined
+        tab.recoveryVersion = undefined
         tab.dirty = tab.state.doc.toString() !== text
         if (options.encoding) tab.readEncoding = options.encoding
       } else {
@@ -130,7 +215,10 @@ export function useDocuments() {
       return true
     } catch (failure) {
       if (String(failure) === 'version_conflict') tab.external = 'changed'
-      error.value = errorMessage(failure)
+      if (String(failure).startsWith('file_unavailable')) tab.external = 'deleted'
+      const message = errorMessage(failure)
+      if (automatic) tab.saveProblem = message
+      else error.value = message
       return false
     } finally {
       tab.saving = false
@@ -174,8 +262,9 @@ export function useDocuments() {
       const fresh = createEditor(info, { path: tab.path, anchor: main.anchor, head: main.head, scroll: tab.scroll })
       Object.assign(tab, fresh, {
         state: markRaw(fresh.state), info, base: fresh.state.doc.toString(), dirty: false,
-        external: '', readEncoding: encoding, revision: tab.revision + 1,
+        external: '', saveProblem: undefined, recoveryVersion: undefined, readEncoding: encoding, revision: tab.revision + 1,
       })
+      queueAutoSave(tab)
     } catch (failure) {
       if (!tabs.value.includes(tab) || tab.info.version !== version) return
       if (!discard && String(failure).startsWith('file_unavailable')) tab.external = 'deleted'
@@ -200,6 +289,8 @@ export function useDocuments() {
   function remove(tab: DocumentTab) {
     const index = tabs.value.indexOf(tab)
     if (index < 0) return
+    scheduled.delete(tab)
+    armAutoSave()
     tabs.value = tabs.value.filter(item => item !== tab)
     if (second.value === tab.path) second.value = ''
     if (active.value === tab.path) {
@@ -219,5 +310,5 @@ export function useDocuments() {
     }
   }
 
-  return { tabs, active, second, loading, error, find, open, recover, save, overwrite, reload, sync, remove, moved, update }
+  return { tabs, active, second, loading, error, find, open, recover, save, overwrite, reload, sync, remove, moved, update, pauseAutoSave, flushAutoSave }
 }

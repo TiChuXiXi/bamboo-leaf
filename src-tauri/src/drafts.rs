@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::PathBuf};
 use tauri::AppHandle;
 
-const MAX_DRAFT_BYTES: usize = 2 * 1024 * 1024;
+// Allow a full editable document even when JSON has to escape each source byte.
+const MAX_DRAFT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 pub struct Draft {

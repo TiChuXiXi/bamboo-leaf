@@ -16,7 +16,10 @@ const props = defineProps<{
   confirm: (message: string) => Promise<boolean>
   pathFor: (path: string) => string | null
 }>()
-const emit = defineEmits<{ diff: [target: DiffTarget]; open: [path: string]; advanced: []; conflict: [path: string]; history: [path: string]; review: [] }>()
+const emit = defineEmits<{
+  diff: [target: DiffTarget]; open: [path: string]; advanced: []; conflict: [path: string]
+  history: [path: string]; review: []; preparingCommit: [preparing: boolean]
+}>()
 const professional = defineModel<boolean>('professional', { required: true })
 const { repos, repo, chosen, snapshot, refs, loading, ignored, error, notice, action } = props.git
 const workPicked = ref<string[]>([])
@@ -204,6 +207,8 @@ async function commit(push: boolean) {
   }
   const dirty = paths.filter(isDirty)
   preparing.value = true
+  // Keep editor auto-save paused from the first candidate read through confirmation and the Git write.
+  emit('preparingCommit', true)
   try {
     const version = useIndex ? undefined : await props.git.previewSelection(paths, current.stamp)
     if (repo.value !== selectedRepo || snapshot.value?.stamp !== current.stamp) throw 'git_stale_snapshot'
@@ -229,6 +234,7 @@ async function commit(push: boolean) {
     notice.value = gitError(error)
   } finally {
     preparing.value = false
+    emit('preparingCommit', false)
   }
 }
 </script>

@@ -110,3 +110,21 @@ Windows release、1500×900 WebView2、460 个跟踪文件、100 个变更、192
 Windows release 用分支时间交错且含三父合并的真实仓库校验顺序、行悬浮和父子连接，并逐条对照 Git CLI。20,050 条真实提交校验跨页排序和深页加载。首屏 754.0 ms，深页 678.2 ms，最高 10 个可见提交行 DOM。G5、原六处滚轮以及 7 项前端、11 项 Rust 测试通过。轻量排序索引有 32 MiB 上限，超出时引导收窄范围。
 
 [提交历史截图](../../runtime/artifacts/git-ux/chronology/history.png) · [Git CLI 样本](../../runtime/artifacts/git-ux/chronology/git-cli.txt)
+
+## 2026-12-05 工作台交互与自动保存复验
+
+滚轮由同一套处理驱动实际滚动容器。第一次输入立即产生小步位移，余量逐帧推进，连续滚轮累加，反向以当前可见位置为准。覆盖编辑器单栏与分屏、Diff、文件树、搜索、Git 列表、设置窗口与标签栏。鼠标拖动滚动条仍直接跟随指针，系统减少动态效果时滚轮直接到达。
+
+以 Windows 优化构建及实际 WebView2 鼠标事件验证。隔离 Git 仓库内有 460 个跟踪文件、100 个未提交改动、192 条提交、101 个分支，以及 280 行的宽文本。一次 120 CSS px 输入中，主编辑器在事件处理期间先移动 19 px，随后出现 9 个位置并到达 120 px。一次采样中，纵向和横向的 300 px 输入均完整走完，最后一次输入后分别约 84 ms 和 83 ms 到达目标附近。文件树、分支、变更、历史分支、提交与详情也完整走完 300 px。项目搜索、文件查找、标签、Diff 以及设置验证了各自滚动区域。
+
+隔离工作区默认横跨侧栏和编辑器。纵横分割线为 1 CSS px，项目树滚动条轨道与侧栏分割线间距为 0 CSS px。真实鼠标将历史栏由约 329 px 拉到 239 px，编辑器选区没有改变。点关闭后历史高度为 0，编辑器接收让出的空间，焦点回到左侧历史入口。空编辑区的两个入口分别打开实际文件查找和项目搜索。右键在非活动文件标签生效，取消批量关闭保留 20 个标签及未落盘内容，右侧分屏指向所点标签。
+
+窗口边框使用 Win32 的完整客户区重绘处理尺寸改变。通过原生 HWND 连续缩放 20 次，从 1136 px 缩到 976 px 再复原，缩放后最小化、最大化、关闭和顶部缩放命中通过。保留缩放后的原生截图。自动化覆盖尺寸和重绘后的状态，显示器上拖动瞬间的合成效果仍需现场检查。[Win32 WM_NCCALCSIZE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize)
+
+普通文本默认自动保存。真实 Git 仓库内，UTF-16LE 的 BOM 和 CRLF 完整保留，单次编辑约 871 ms 落盘，Git Index 保持原样。连续输入期间至少保存一次，最终写入最新编辑。混合换行无法原样安全写入时保留恢复草稿。测试只强制结束隔离应用进程，重开和再次确认关闭后都能恢复冲突草稿，外部磁盘版本保持原字节。正常关闭前完成可安全保存的编辑。实际断电时，首次文件或草稿写入完成之前的新输入仍有丢失风险。每个项目的恢复数据上限为 32 MiB。
+
+[打开历史](../../runtime/artifacts/workbench-scroll/history-docked.png) · [关闭后](../../runtime/artifacts/workbench-scroll/history-closed.png) · [空编辑区](../../runtime/artifacts/workbench-scroll/editor-empty.png) · [文件标签右键菜单](../../runtime/artifacts/workbench-scroll/file-tab-menu.png) · [原生缩放后](../../runtime/artifacts/workbench-scroll/resized-window.png)
+
+最终构建通过 G2 文件勾选与暂存区提交、G5 日常 Git、M3 的 20,050 条历史与归因，以及类型检查、7 项前端和 11 项 Rust 测试。G2 在确认期间修改真实工作树，拒绝过期候选，并保留了编辑器草稿。M3 首批 764.6 ms，跳至第 20,000 条约 669.6 ms，最高保留 10 个提交行 DOM。
+
+[回归日志](../../runtime/artifacts/workbench-scroll/desktop-tests.txt) · [滚动采样与尺寸记录](../../runtime/artifacts/workbench-scroll/measurements.json) · [自动保存记录](../../runtime/artifacts/workbench-scroll/autosave.json) · [滚轮与布局复验脚本](../../scripts/test-wheel-desktop.mjs) · [自动保存复验脚本](../../scripts/test-autosave-desktop.mjs) · [Windows 版本](../../runtime/final-workbench-target/release/BambooLeaf-Updated.exe)

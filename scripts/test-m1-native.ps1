@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('fixture','close','sample','frame')][string]$Mode,
     [int]$AppId,
-    [string]$Screenshot
+    [string]$Screenshot,
+    [ValidateRange(0, 24)][int]$ResizeSteps = 0
 )
 $ErrorActionPreference = 'Stop'
 # The Node runner parses stdout as UTF-8 even when the system code page is GBK.
@@ -51,6 +52,8 @@ public static class BambooLeafFrameProbe {
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")]
     public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out Rect rect, int size);
@@ -76,8 +79,24 @@ public static class BambooLeafFrameProbe {
         $bounds = [BambooLeafFrameProbe+Rect]::new()
         $buttons = [BambooLeafFrameProbe+Rect]::new()
         $client = [BambooLeafFrameProbe+Point]::new()
-        if (![BambooLeafFrameProbe]::GetWindowRect($hwnd, [ref]$bounds) -or
-            ![BambooLeafFrameProbe]::ClientToScreen($hwnd, [ref]$client) -or
+        if (![BambooLeafFrameProbe]::GetWindowRect($hwnd, [ref]$bounds)) { throw 'Unable to read the fixture window bounds.' }
+        $initialWidth = $bounds.right - $bounds.left
+        $resizeWidths = @()
+        if ($ResizeSteps -gt 0) {
+            # Send the actual HWND through a rapid shrink and expansion without moving or activating it.
+            $height = $bounds.bottom - $bounds.top
+            $stride = [Math]::Max(1, [int][Math]::Floor(($initialWidth - 660) / $ResizeSteps))
+            $stride = [Math]::Min(16, $stride)
+            $resizeSequence = @(1..$ResizeSteps) + @(($ResizeSteps - 1)..0)
+            foreach ($step in $resizeSequence) {
+                $windowWidth = $initialWidth - $step * $stride
+                if (![BambooLeafFrameProbe]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, $windowWidth, $height, 0x16) -or
+                    ![BambooLeafFrameProbe]::GetWindowRect($hwnd, [ref]$bounds)) { throw 'Native resize failed.' }
+                $resizeWidths += $bounds.right - $bounds.left
+                Start-Sleep -Milliseconds 12
+            }
+        }
+        if (![BambooLeafFrameProbe]::ClientToScreen($hwnd, [ref]$client) -or
             [BambooLeafFrameProbe]::DwmGetWindowAttribute($hwnd, 5, [ref]$buttons, 16) -ne 0) {
             throw 'Unable to read DWM test window geometry.'
         }
@@ -105,6 +124,8 @@ public static class BambooLeafFrameProbe {
             ButtonBounds = @($buttons.left, $buttons.top, $buttons.right, $buttons.bottom)
             Dpi = [BambooLeafFrameProbe]::GetDpiForWindow($hwnd)
             ClientTop = $client.y - $bounds.top
+            InitialWidth = $initialWidth
+            ResizeWidths = $resizeWidths
             Minimize = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](0.5 * $buttonWidth), $buttonY)
             Maximize = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](1.5 * $buttonWidth), $buttonY)
             Close = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](2.5 * $buttonWidth), $buttonY)
