@@ -145,3 +145,11 @@ Windows release 在 1120×770、1586×992、650×480 和 550×480 的 WebView �
 Windows WebView2 用真实鼠标事件验证设置预览、取色器和文件树的拖动。取色器拖动仍更新实时预览，HEX 值仍可选中。真实文件的源码选区与 Git 行尾记录的 Alt 点击专项复验通过。类型检查、7 项前端测试和 11 项 Rust 测试通过。标准目录可执行文件修改时间为北京时间 16:30:08。
 
 [旧版复现](../../runtime/artifacts/UI/interface-selection/native-selection-baseline.png) · [取色器拖动](../../runtime/artifacts/UI/interface-selection/palette-drag.png) · [源码选区](../../runtime/artifacts/UI/interface-selection/source-selection.png) · [桌面复验脚本](../../scripts/test-ui-redesign.mjs)
+
+## 2026-12-05 主题应用范围回显
+
+隔离配置中将自定义主题保存为全局默认后，旧版确实写入了全局主题，重新打开设置时范围却显示为「当前项目」。新版根据项目是否实际保存了专用主题，决定首次显示的应用范围。项目覆盖与全局使用同一个主题时，同样保留项目范围。
+
+标准 Windows release 在两个隔离项目中通过验证。全局设置保存后重新打开设置和重启应用，都显示「全局默认」。独立设置项目主题后，重启仍显示「当前项目」，另一个项目继续使用全局主题。类型检查、7 项前端测试、11 项 Rust 测试及 M5 完整桌面回归通过。可执行文件修改时间为北京时间 16:37:16。
+
+[旧版复现](../../runtime/artifacts/UI/theme-scope/scope-baseline.png) · [全局范围回显](../../runtime/artifacts/UI/theme-scope/global-reopened.png) · [项目范围回显](../../runtime/artifacts/UI/theme-scope/project-reopened.png) · [第二个项目继承全局](../../runtime/artifacts/UI/theme-scope/sibling-global.png) · [桌面复验脚本](../../scripts/test-m5-desktop.mjs)

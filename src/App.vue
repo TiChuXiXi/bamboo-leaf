@@ -1989,7 +1989,9 @@ onBeforeUnmount(() => {
       <NDropdown trigger="manual" :options="fileTabOptions" :show="!!fileTabContext" :x="fileTabContext?.x" :y="fileTabContext?.y"
         @clickoutside="fileTabContext = undefined" @select="applyFileTabAction" />
       <QuickSearch v-if="quickSearchOpen" :recent="recentFiles" :style="[styles, regions.overlay]" @close="quickSearchOpen = false" @open="openQuickResult" />
-      <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
+      <!-- Only an explicit saved override makes the project the initial editing scope. -->
+      <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme"
+        :system-dark="systemDark" :has-project="!!ws.snapshot" :initial-scope="ws.snapshot && themeId !== null ? 'project' : 'global'"
         :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"
         :style="[styles, regions.overlay]" :apply="applySettings" @preview="previewTheme" @close="closeSettings" />
       <GitSync v-if="syncOperation && gitRepo !== null" :style="[styles, regions.overlay]" :mode="syncOperation"

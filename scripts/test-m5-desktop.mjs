@@ -1,11 +1,11 @@
 // Exercise M5 through the Windows release using an isolated Git fixture and a disposable theme copy.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { click, clickMenu, close, cleanup, connect, edit, launch, native, until, waitText } from './desktop-harness.mjs'
+import { click, clickMenu, close, cleanup, connect, edit, launch, native, runtime, until, waitText } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const FIRST = '外部修改 A.txt'
@@ -186,6 +186,103 @@ async function saveTheme(page, theme) {
   return invoke(page, 'appearance_update', { revision: view.revision, book: { ...view.book, themes } })
 }
 
+/** Sets the actual settings scope through its displayed option and waits for the selection to change. */
+async function chooseThemeScope(page, label) {
+  await clickLabel(page, '应用范围')
+  await click(page, label, '.n-base-select-option')
+  await until('theme scope ' + label, async () => (await themeScope(page)) === label)
+}
+
+/** Reads the selected application scope displayed in the open settings dialog. */
+function themeScope(page) {
+  return page.evaluate('document.querySelector(\'.appearance-dialog [aria-label="应用范围"]\')?.innerText.trim()')
+}
+
+/** Captures the current settings dialog without modifying its draft or touching another window. */
+async function captureScope(page, name) {
+  const folder = join(runtime, 'artifacts', 'UI', 'theme-scope')
+  await mkdir(folder, { recursive: true })
+  const image = await page.send('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(folder, name + '.png'), Buffer.from(image.data, 'base64'))
+}
+
+/** Saves the settings currently shown and waits until the dialog closes after its native writes. */
+async function saveThemeDialog(page) {
+  await click(page, '保存设置', '.appearance-footer button')
+  await until('saved settings closed', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
+}
+
+/** Checks scope after save and restart against actual global and per-project preferences. */
+async function verifyThemeScopes(sample, profile) {
+  const start = async (root, readyText) => {
+    const round = await launch(root, 'm5-theme-scope', { profile })
+    await waitText(round.page, readyText)
+    return round
+  }
+  const open = async page => {
+    await clickLabel(page, '工作台设置')
+    await until('settings scope visible', async () => !!(await themeScope(page)))
+  }
+  const exitSettings = async page => {
+    await click(page, '取消', '.appearance-footer button')
+    await until('settings closed', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
+  }
+
+  let round = await start(sample.root, EXISTING)
+  let { page } = round
+  await open(page)
+  await click(page, '深色', '.theme-card')
+  await click(page, '主题管理', '.settings-advanced summary')
+  await click(page, '复制为自定义主题')
+  await chooseThemeScope(page, '全局默认')
+  await saveThemeDialog(page)
+  const globalTheme = (await invoke(page, 'appearance_state')).book.behavior.defaultTheme
+  assert.ok(globalTheme?.startsWith('theme-'), 'a custom theme was written as the global default')
+  assert.equal((await invoke(page, 'workspace_layout')).themeId, null)
+  await open(page)
+  const reopened = await themeScope(page)
+  await captureScope(page, reopened === '全局默认' ? 'global-reopened' : 'scope-baseline')
+  assert.equal(reopened, '全局默认', 'reopening the dialog keeps the saved global scope')
+  await exitSettings(page)
+  await close(round)
+
+  // A restarted workspace still inherits the shared theme until it explicitly saves a project override.
+  round = await start(sample.root, EXISTING)
+  page = round.page
+  await open(page)
+  assert.equal(await themeScope(page), '全局默认')
+  await chooseThemeScope(page, '当前项目')
+  await saveThemeDialog(page)
+  assert.equal((await invoke(page, 'workspace_layout')).themeId, globalTheme)
+  await open(page)
+  assert.equal(await themeScope(page), '当前项目', 'an override may use the same theme as the global default')
+  await click(page, '暖色', '.theme-card')
+  await saveThemeDialog(page)
+  assert.equal((await invoke(page, 'workspace_layout')).themeId, 'warm')
+  assert.equal((await invoke(page, 'appearance_state')).book.behavior.defaultTheme, globalTheme)
+  await close(round)
+
+  round = await start(sample.sibling, '普通目录')
+  page = round.page
+  assert.equal((await invoke(page, 'workspace_layout')).themeId, null)
+  assert.equal(await page.evaluate('document.querySelector(".workbench").style.getPropertyValue("--background")'), '#15202b')
+  await open(page)
+  assert.equal(await themeScope(page), '全局默认')
+  await captureScope(page, 'sibling-global')
+  await exitSettings(page)
+  await close(round)
+
+  round = await start(sample.root, EXISTING)
+  page = round.page
+  await open(page)
+  assert.equal(await themeScope(page), '当前项目')
+  assert.equal((await invoke(page, 'workspace_layout')).themeId, 'warm')
+  await captureScope(page, 'project-reopened')
+  await exitSettings(page)
+  await close(round)
+  console.log('PASS saved global scope after reopening and restart, same-ID project override, and independent sibling')
+}
+
 /** Verifies inert previews and live setting application, then retains that project theme for restart. */
 async function appearanceWorkflow(round) {
   const { page } = round
@@ -209,6 +306,7 @@ async function appearanceWorkflow(round) {
     + JSON.stringify(THEME) + '; field.dispatchEvent(new Event("input", {bubbles:true}))})()')
   await click(page, '使用当前项目图片')
   await until('live wallpaper', () => page.evaluate('!!document.querySelector(".wallpaper-layer")'))
+  await chooseThemeScope(page, '当前项目')
   await click(page, '保存设置')
   await until('applied theme', async () => {
     const state = await invoke(page, 'appearance_state')
@@ -283,9 +381,14 @@ async function restore(round, sample, theme) {
 }
 
 let current
-try {
+/** Runs the requested settings checks in an isolated desktop profile and Git fixture. */
+async function main() {
   const sample = await fixture()
   const profile = await mkdtemp(join(tmpdir(), 'bambooleaf-m5-settings-'))
+  if (process.argv.includes('--theme-scope')) {
+    await verifyThemeScopes(sample, profile)
+    return
+  }
   // Seed the ordinary workspace through its normal startup and then use the recent-project entry.
   const ordinary = await launch(sample.sibling, 'm5', { profile })
   await waitText(ordinary.page, '普通目录')
@@ -308,7 +411,9 @@ try {
     return !output || output === '[]'
   }, 25000)
   console.log('PASS the closed release left no native or WebView2 descendants')
-} finally {
+}
+
+try { await main() } finally {
   if (themeId && current?.app.exitCode === null) {
     try { await saveTheme(current.page, undefined) } catch { /* Preserve the diagnostic from the original assertion. */ }
   }

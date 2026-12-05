@@ -20,6 +20,7 @@ const props = defineProps<{
   systemDark: boolean
   projectFile?: string
   hasProject: boolean
+  initialScope: 'project' | 'global'
   initialSection?: 'simple' | 'behavior'
   confirm: (message: string) => Promise<boolean>
   apply: (view: AppearanceView, selection: string | null) => Promise<void>
@@ -35,7 +36,8 @@ const currentTheme = props.view.book.themes.find(theme => theme.id === props.cur
 const draft = ref<Theme | undefined>(currentTheme ? copy(currentTheme) : undefined)
 const behavior = ref(copy(props.view.book.behavior))
 const library = ref(copy(props.view.book.themes))
-const scope = ref<'project' | 'global'>(props.hasProject ? 'project' : 'global')
+// Edit the persisted scope even when the window has a project that inherits the global theme.
+const scope = ref(props.initialScope)
 const area = ref<RegionName>('editor')
 const wallSlot = ref<'wallpaper' | 'editorWallpaper'>('wallpaper')
 const tab = ref<string>(props.initialSection ?? 'simple')
