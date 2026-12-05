@@ -9,6 +9,7 @@ import { clickSelector, git, input, invoke, sample } from './m6-harness.mjs'
 const verify = process.argv.includes('--verify')
 const workflow = process.argv.includes('--workflow')
 const idleSample = process.argv.includes('--idle')
+const selectionOnly = process.argv.includes('--selection')
 const output = process.argv.find((value, index) => index > 1 && !value.startsWith('--'))
 if (!output) throw Error('Provide an output directory for screenshots and measurements.')
 await mkdir(output, { recursive: true })
@@ -168,6 +169,59 @@ async function pressKey(page, key, windowsVirtualKeyCode, modifiers = 0) {
   const event = { key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, windowsVirtualKeyCode, modifiers }
   await page.send('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown' })
   await page.send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' })
+}
+
+/** Verifies that real pointer drags leave UI text alone and that intentional text selection still works. */
+async function verifyTextSelection(page) {
+  await viewport(page, 1660, 960)
+  await openFile(page, 'Long.md')
+  await clickSelector(page, '[aria-label="工作台设置"]')
+  await waitText(page, '外观与主题')
+  await click(page, '深色', '.theme-card')
+  await until('theme preview is visible', () => page.evaluate(
+    '!!document.querySelector(".sample-code .sample-comment")?.getClientRects().length',
+  ))
+  const selectedText = () => page.evaluate('getSelection().toString()')
+  await drag(page, '.sample-code .sample-comment', 165, 64)
+  const draggedText = await selectedText()
+  if (draggedText) await capture(page, 'native-selection-baseline')
+  assert.equal(draggedText, '', 'dragging across preview text must not start a browser selection')
+
+  // The palette is teleported to body and must still update the live accent with the mouse held down.
+  await clickSelector(page, '.appearance-fields [aria-label="主题色"]')
+  await until('color palette opens', () => page.evaluate(
+    '!!document.querySelector(".n-color-picker-pallete")?.getClientRects().length',
+  ))
+  const accent = () => page.evaluate('document.querySelector("#appearance-live-preview").style.getPropertyValue("--accent")')
+  const previousAccent = await accent()
+  await drag(page, '.n-color-picker-pallete', 355, -40)
+  await until('palette drag updates the live theme', async () => (await accent()) !== previousAccent)
+  assert.equal(await selectedText(), '', 'dragging the color palette must not select settings or preview text')
+  await pause(180)
+  await capture(page, 'palette-drag')
+
+  // A real textbox keeps its native selection, including fields in a teleported popup.
+  await page.evaluate('document.querySelector(".n-color-picker-panel input")?.focus()')
+  await pressKey(page, 'a', 65, 2)
+  assert.equal(await page.evaluate(`(() => {
+    const field = document.activeElement
+    return field?.matches('.n-color-picker-panel input') && field.selectionStart === 0 &&
+      field.selectionEnd === field.value.length && field.value.length > 0
+  })()`), true, 'the HEX field remains selectable')
+
+  await click(page, '取消', '.appearance-footer button')
+  await click(page, '确认', '.n-dialog button')
+  await until('settings closed', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
+  await drag(page, '.project-tree .n-tree-node-content__text', 42, 58)
+  assert.equal(await selectedText(), '', 'dragging sidebar labels must not select HTML text')
+
+  await page.evaluate('document.querySelector(".editor-host .cm-content").focus()')
+  await pressKey(page, 'a', 65, 2)
+  await until('real source remains selectable', () => page.evaluate(
+    'getSelection().toString().includes("Working") && !!document.querySelector(".editor-host .cm-selectionBackground")',
+  ))
+  await capture(page, 'source-selection')
+  console.log('PASS preview and palette drag, sidebar labels, editable HEX text and actual source selection')
 }
 
 /** Checks that clicking an actual folder label, icon or arrow can open and close lazily loaded folders. */
@@ -586,12 +640,18 @@ async function verifyWelcome(profile, root) {
   } finally { launched.page.close() }
 }
 
-try {
+/** Runs the requested desktop workflow and closes only its isolated test window. */
+async function main() {
   const { root, profile, parents } = await fixture()
   assert.equal(parents.length, 2)
   const round = await launch(root, 'ui', { profile })
   const { page } = round
   await waitText(page, 'Long.md')
+  if (selectionOnly) {
+    await verifyTextSelection(page)
+    await close(round)
+    return
+  }
   if (verify) await verifyFolderClicks(page)
   if (workflow) await initialWorkflow(page, root)
   await clickSelector(page, '[aria-label="Git 历史"]')
@@ -683,6 +743,6 @@ try {
   }
   await close(round)
   if (workflow) await verifyWelcome(profile, root)
-} finally {
-  await cleanup()
 }
+
+try { await main() } finally { await cleanup() }

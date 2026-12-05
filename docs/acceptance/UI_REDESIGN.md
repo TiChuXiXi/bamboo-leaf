@@ -137,3 +137,11 @@ Windows release 在 1120×770、1586×992、650×480 和 550×480 的 WebView �
 用户补交的左栏背景原图已作为应用资源接入，居中铺满面板，仅在深色主题加主题色蒙层。Windows release 通过资源解码、背景布局、深色切换和四组欢迎页尺寸检查。类型检查、5 项前端测试、11 项 Rust 测试和标准构建均通过。 [浅色欢迎页](../../runtime/artifacts/UI/welcome-background/D04-welcome.png) · [深色欢迎页](../../runtime/artifacts/UI/welcome-background/D04-welcome-dark.png)
 
 最近项目搜索框使用 Naive UI 的 42 px 组件高度，替换仅加高外框的样式。Windows release 在 1120×770、1586×992、650×480 和 550×480 下测得外框、输入行、占位文字和搜索图标的中心差均为 0 CSS px。 [布局测量](../../runtime/artifacts/UI/welcome-background/welcome-layout.json)
+
+## 2026-12-05 界面拖动与文本选择
+
+旧版在设置的实时预览拖动时会选中多行示例文字。新版默认关闭桌面界面文字的浏览器选择。源码、输入框、Markdown 正文和提交详情等可复制内容保留文本选择。
+
+Windows WebView2 用真实鼠标事件验证设置预览、取色器和文件树的拖动。取色器拖动仍更新实时预览，HEX 值仍可选中。真实文件的源码选区与 Git 行尾记录的 Alt 点击专项复验通过。类型检查、7 项前端测试和 11 项 Rust 测试通过。标准目录可执行文件修改时间为北京时间 16:30:08。
+
+[旧版复现](../../runtime/artifacts/UI/interface-selection/native-selection-baseline.png) · [取色器拖动](../../runtime/artifacts/UI/interface-selection/palette-drag.png) · [源码选区](../../runtime/artifacts/UI/interface-selection/source-selection.png) · [桌面复验脚本](../../scripts/test-ui-redesign.mjs)

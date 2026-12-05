@@ -21,6 +21,11 @@
 .n-scrollbar-rail > .n-scrollbar-rail__scrollbar:hover { background-color: var(--accent); }
 /* The WebView viewport owns window size. Only content panes may scroll. */
 html, body, #app { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+/* Desktop chrome and teleported controls share the same drag behavior. Opt in on actual text surfaces. */
+body { user-select: none; }
+:where(input, textarea, [contenteditable]:not([contenteditable="false"]), .cm-content, .preview-markdown,
+  .history-detail-heading strong, .history-message, .history-meta code, .history-compare-ids, .blame-tooltip,
+  .blame-row code, .git-hunk pre, .conflict-side pre) { user-select: text; }
 button { font: inherit; }
 .workbench {
   display: grid;
