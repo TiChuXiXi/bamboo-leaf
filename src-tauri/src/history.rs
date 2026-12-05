@@ -81,9 +81,11 @@ pub struct Commit {
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     rows: Vec<Commit>,
-    references: Vec<String>,
+    references: Vec<Reference>,
     stamp: String,
     next: Option<usize>,
+    // The graph needs boundary stubs even when only the window's directory scope filters the log.
+    path_limited: bool,
 }
 
 #[derive(Serialize)]
@@ -243,42 +245,54 @@ fn scoped_path(repo: &Repository, path: &str) -> Result<bool, String> {
     Ok(relative.starts_with(prefix))
 }
 
+#[derive(Serialize)]
+struct Reference {
+    name: String,
+    oid: String,
+    symbolic: Option<String>,
+}
+
 struct RefSnapshot {
     stamp: String,
-    names: Vec<String>,
+    names: Vec<Reference>,
     head: Option<String>,
 }
 
 /// Returns one bounded native Git snapshot of current HEAD, branch/tag names and object IDs.
 fn references(repo: &Repository, cancel: &AtomicBool) -> Result<RefSnapshot, String> {
-    let (ok, raw, error) = crate::local_tools::git(
-        &repo.root,
-        &["--no-lazy-fetch", "show-ref", "--head", "--dereference"],
-        LIMIT,
-        Some(cancel),
-        None,
+    let raw = run(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ],
+        cancel,
     )?;
-    // Git returns 1 with no diagnostics for an unborn repository without any refs.
-    if !ok && (!raw.is_empty() || !error.is_empty()) {
-        return Err("git_history_output".into());
-    }
+    let head = git::head(repo)?;
     let mut names = Vec::new();
-    let mut head = None;
     for entry in git::line(&raw)?.lines() {
-        let (oid, name) = entry.split_once(' ').ok_or("git_history_output")?;
+        let mut fields = entry.split('\0');
+        let name = fields.next().ok_or("git_history_output")?;
+        let object = fields.next().ok_or("git_history_output")?;
+        let peeled = fields.next().ok_or("git_history_output")?;
+        let symbolic = fields.next().ok_or("git_history_output")?;
+        let oid = if peeled.is_empty() { object } else { peeled };
         require_oid(oid)?;
-        if name == "HEAD" {
-            head = Some(oid.to_owned());
-        } else if !name.ends_with("^{}")
-            && ["refs/heads/", "refs/remotes/", "refs/tags/"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        {
-            names.push(name.to_owned());
-        }
+        names.push(Reference {
+            name: name.to_owned(),
+            oid: oid.to_owned(),
+            symbolic: (!symbolic.is_empty()).then(|| symbolic.to_owned()),
+        });
+    }
+    let mut identity = raw;
+    if let Some(oid) = &head {
+        identity.extend_from_slice(oid.as_bytes());
     }
     Ok(RefSnapshot {
-        stamp: git::fingerprint(&raw),
+        stamp: git::fingerprint(&identity),
         names,
         head,
     })
@@ -370,6 +384,9 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
         "HEAD" => initial.head.clone(),
         value => Some(resolve(repo, value, cancel)?),
     };
+    if *follow && (path.is_empty() || reference == "all") {
+        return Err("git_history_follow".into());
+    }
     let matches = hashes(repo, text, start.as_deref(), cancel)?;
     let empty = matches.as_ref().is_some_and(Vec::is_empty)
         || (matches.is_none()
@@ -381,6 +398,7 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
             references: initial.names,
             stamp: initial.stamp,
             next: None,
+            path_limited: !path.is_empty() || repo.scope != repo.root,
         });
     }
     let skip = format!("--skip={offset}");
@@ -455,6 +473,7 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
         return Err("git_history_changed".into());
     }
     let mut result = page(output, offset, initial.names, initial.stamp, follow)?;
+    result.path_limited = !path.is_empty();
     if !scope.is_empty() {
         // Git can follow a rename across the opened directory boundary. Keep older outside paths private.
         result.rows.retain(|row| {
@@ -471,7 +490,7 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
 fn page(
     output: Vec<u8>,
     offset: &usize,
-    references: Vec<String>,
+    references: Vec<Reference>,
     stamp: String,
     follow: bool,
 ) -> Result<Page, String> {
@@ -513,6 +532,7 @@ fn page(
         references,
         stamp,
         next,
+        path_limited: false,
     })
 }
 

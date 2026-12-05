@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { click, clickMenu, close, cleanup, launch, runtime, until } from './desktop-harness.mjs'
+import { click, clickMenu, close, cleanup, launch, runtime, until, waitText } from './desktop-harness.mjs'
 
 const exec = promisify(execFile)
 const phase = process.argv[2] ?? 'g0'
@@ -112,6 +112,51 @@ async function historyBaseline(page, data) {
   await capture(page, 'history')
 }
 
+/** Enters a value in an actual rendered input and sends its native input event. */
+async function input(page, selector, value) {
+  await until(selector, () => page.evaluate(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)})
+    if (!field) return false
+    const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, ${JSON.stringify(value)})
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  })()`))
+}
+
+/** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
+async function verifyHistory(page, data) {
+  assert.equal(await page.evaluate("document.querySelector('.editor-tab.active')?.innerText.includes('notes.txt')"), true)
+  assert.equal(await page.evaluate(`(() => {
+    const dock = document.querySelector('.history-dock').getBoundingClientRect()
+    const split = document.querySelector('.workbench-split').getBoundingClientRect()
+    return Math.abs(dock.left - split.left) < 2
+  })()`), true)
+  await waitText(page, 'editor')
+  await select(page, 'button[aria-label="筛选"]')
+  await input(page, 'input[placeholder="作者"]', 'Git UX Tester')
+  await input(page, 'input[placeholder="起始日期 (YYYY-MM-DD)"]', '2000-01-01')
+  await input(page, 'input[placeholder="截止日期 (YYYY-MM-DD)"]', '2099-12-31')
+  await input(page, 'input[placeholder="仓库相对路径"]', 'src/editor.txt')
+  await input(page, 'input[placeholder="搜索提交"]', 'Improve the editor')
+  const expected = await git(data.local, 'log', '--topo-order', '--full-history', '--branches', '--remotes', '--tags',
+    '--author=Git UX Tester', '--since-as-filter=2000-01-01T00:00:00', '--until=2099-12-31T23:59:59',
+    '--fixed-strings', '--grep=Improve the editor', '--format=%H', '--', 'src/editor.txt')
+  await until('combined Git filters', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify([expected]))
+  await capture(page, 'history-filters')
+  await click(page, '清除筛选')
+  await until('cleared filters', async () => (await visibleCommits(page)).length === 5)
+  await input(page, 'input[placeholder="搜索分支或标签"]', 'feature/editor')
+  await click(page, 'editor', '.history-refs .n-tree-node-content__text')
+  await until('branch scoped log', async () => (await visibleCommits(page)).length === 2)
+  assert.equal(await git(data.local, 'branch', '--show-current'), 'main')
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 680, deviceScaleFactor: 1, mobile: false })
+  await until('narrow history navigation', () => page.evaluate('!!document.querySelector(".history-compact-nav")?.getClientRects().length'))
+  assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true)
+  await capture(page, 'history-narrow')
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+}
+
 /** Records the unmodified release controls for comparison with the redesigned workbench. */
 async function baseline(page) {
   await select(page, 'button[aria-label="筛选"]')
@@ -134,6 +179,7 @@ async function main() {
   await click(page, 'notes.txt', '.n-tree-node-content__text')
   await historyBaseline(page, data)
   if (phase === 'g0') await baseline(page)
+  else await verifyHistory(page, data)
   await close(round)
   console.log(JSON.stringify({ phase, output, merge: data.merge, worktree: data.local }))
 }

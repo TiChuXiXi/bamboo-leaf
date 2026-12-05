@@ -193,7 +193,8 @@ function removeDiffTab(tab: DiffTab) {
 }
 const historyVisible = ref(false)
 const historyOpened = ref(false)
-const historyFullWidth = ref(false)
+const historyFullWidth = ref(true)
+const historyFiltersShown = ref(false)
 const historyMaximized = ref(false)
 // Use the concept proportions for new layouts. The persisted ratio still takes precedence.
 const historyRatio = ref(0.40)
@@ -1114,6 +1115,7 @@ function persist(propagateFailure = false) {
     sidebarHidden: sidebarHidden.value, splitSize: Number(splitSize.value) || 0.5, second: second.value || null, active: active.value || null,
     gitRepo: gitRepo.value, themeId: themeId.value, bookmarks: bookmarks.value, recentFiles: recentFiles.value,
     historyOpen: historyVisible.value, historyRatio: historyRatio.value, historyFullWidth: historyFullWidth.value,
+    historyFiltersShown: historyFiltersShown.value,
     tabs: tabs.value.map(tab => ({
       path: tab.path, anchor: tab.state.selection.main.anchor, head: tab.state.selection.main.head, scroll: tab.scroll,
     })), expanded: expanded.value.slice(0, 128),
@@ -1151,7 +1153,8 @@ async function initialize() {
     sidebarHidden.value = layout.sidebarHidden
     splitSize.value = layout.splitSize
     historyRatio.value = layout.historyRatio ?? 0.40
-    historyFullWidth.value = layout.historyFullWidth ?? false
+    historyFullWidth.value = layout.historyFullWidth ?? true
+    historyFiltersShown.value = layout.historyFiltersShown ?? false
     historyVisible.value = layout.historyOpen ?? false
     for (const path of layout.expanded) {
       try { await tree.load(path); expanded.value.push(path) } catch { /* Stale folder. */ }
@@ -1253,7 +1256,7 @@ watch(historyVisible, value => {
 watch(() => gitSnapshot.value?.head, () => { historyGeneration.value++ })
 watch(() => gitSnapshot.value?.stamp, () => { if (reviewVisible.value) reviewGeneration.value++ })
 watch(() => [appearance.value, sideSize.value, sidebarHidden.value, splitSize.value, active.value, second.value, gitRepo.value,
-  themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value,
+  themeId.value, historyVisible.value, historyRatio.value, historyFullWidth.value, historyFiltersShown.value,
   bookmarks.value.join('\0'), recentFiles.value.join('\0'),
   expanded.value.join('\0'), tabs.value.map(tab => tab.path + ':' + tab.state.selection.main.anchor + ':' + tab.scroll).join('\0')], () => {
   if (!layoutReady) return
@@ -1565,7 +1568,8 @@ onBeforeUnmount(() => {
               <template #icon><NIcon :component="History" /></template>版本历史
             </NButton>
           </div>
-          <GitHistory v-if="historyOpened" v-show="historyVisible" :opened="historyVisible" :repo="gitRepo" :target="historyTarget"
+          <GitHistory v-if="historyOpened" v-show="historyVisible" v-model:filters-shown="historyFiltersShown"
+            :opened="historyVisible" :repo="gitRepo" :repository-root="gitChosen?.root" :branch="gitSnapshot?.branch" :target="historyTarget"
             :generation="historyGeneration" :palette-version="JSON.stringify(styles)" :details-style="regions.details"
             @close="historyVisible = false" @diff="showRevision" @back="closeDiff" @manage="openAdvanced">
             <template #heading>

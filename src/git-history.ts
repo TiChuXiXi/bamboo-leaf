@@ -11,7 +11,14 @@ export interface Commit {
   subject: string
   filePath: string | null
 }
-export interface HistoryPage { rows: Commit[]; references: string[]; stamp: string; next: number | null }
+export interface HistoryReference { name: string; oid: string; symbolic: string | null }
+export interface HistoryPage {
+  rows: Commit[]
+  references: HistoryReference[]
+  stamp: string
+  next: number | null
+  pathLimited: boolean
+}
 export interface HistoryFilter {
   reference: string
   offset: number
@@ -92,6 +99,7 @@ const messages: Record<string, string> = {
   git_history_revision: '请选择引用或输入完整提交 ID。',
   git_history_parent: '所选版本不是这个提交的直接父提交。',
   git_history_date: '日期格式为 YYYY-MM-DD。',
+  git_history_follow: '跟随重命名适用于指定分支上的单个文件。',
   git_history_filter: '筛选值超出了允许范围。',
   git_history_output: '无法读取完整的 Git 历史记录。',
   path_outside_workspace: '路径超出了当前工作区。',

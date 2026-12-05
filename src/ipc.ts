@@ -51,6 +51,7 @@ export interface Layout {
   historyOpen?: boolean
   historyRatio?: number
   historyFullWidth?: boolean
+  historyFiltersShown?: boolean
   // Optional appearance and navigation data preserve compatibility with earlier layouts.
   themeId?: string | null
   bookmarks?: string[]

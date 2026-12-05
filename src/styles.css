@@ -925,3 +925,32 @@ button { font: inherit; }
   .status-project, .status-branch, .status-changes { padding-inline: 6px; }
   .review-progress-meter { display: none; }
 }
+
+/* Keep the commit columns in step with the canvas and give each detail region its own scroll area. */
+.history-list-region { --history-time: 129px; }
+.history-labels, .history-row { grid-template-columns: var(--history-time) var(--graph-width) minmax(0, 1fr) minmax(52px, 13%) 76px; }
+.history-canvas { inset-inline-start: var(--history-time); }
+.history-scroll > div { min-width: 0; }
+.history-subject { display: flex; align-items: center; gap: 5px; }
+.history-subject > .file-name { flex: 0 1 auto; }
+.history-subject > .history-ref { flex: 0 1 auto; max-width: 30%; margin: 0; }
+.history-hash { color: var(--muted); background: transparent; border: 0; cursor: pointer; font-family: monospace; text-align: start; }
+.history-hash:hover { color: var(--accent); text-decoration: underline; }
+.history-ref-header, .history-detail-bar { display: flex; align-items: center; justify-content: space-between; }
+.history-refs .history-ref-header .n-button { width: auto; }
+.history-refs .n-tree { margin-block-start: 5px; }
+.history-refs .n-tree-node-content__text { min-width: 0; overflow: hidden; }
+.history-refs .n-tree-node-content__text > .file-name { display: block; }
+.history-details { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.history-detail-split { flex: 1; min-height: 0; }
+.history-detail-files, .history-detail-info { height: 100%; overflow: auto; padding: 4px 10px; }
+.history-detail-bar { position: sticky; inset-block-start: 0; z-index: 1; padding-inline: 0; background: var(--region-surface, var(--editor)); }
+.history-file-list { border: 0; }
+.history-change[aria-pressed="true"] { background: var(--selected); }
+.history-full-oid { width: 100%; }
+.history-full-oid code, .history-compare-ids { max-width: none; overflow-wrap: anywhere; white-space: normal; }
+.history-detail-empty { display: grid; height: 100%; place-items: center; color: var(--muted); }
+@container (max-width: 510px) {
+  .history-row { grid-template-columns: var(--history-time) var(--graph-width) minmax(0, 1fr) 64px; }
+  .history-row > :nth-child(4) { display: none; }
+}
