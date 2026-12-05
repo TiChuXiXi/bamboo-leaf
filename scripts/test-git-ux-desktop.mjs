@@ -109,16 +109,7 @@ async function historyBaseline(page, data) {
   if (phase !== 'g0') {
     const dates = await page.evaluate('[...document.querySelectorAll(".history-row time")].map(time => Date.parse(time.dateTime))')
     assert.deepEqual(dates, [...dates].sort((a, b) => b - a))
-    const pointer = await page.evaluate(`(() => {
-      const subject = document.querySelector('.history-subject > .file-name')
-      const bounds = subject.getBoundingClientRect()
-      return { x: Math.round(bounds.left + Math.min(bounds.width / 2, 50)), y: Math.round(bounds.top + bounds.height / 2) }
-    })()`)
-    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...pointer })
-    await page.evaluate('new Promise(resolve => setTimeout(resolve, 750))')
-    assert.equal(await page.evaluate(`document.querySelector('.history-subject > .file-name:hover') !== null &&
-      ![...document.querySelectorAll('.n-popover--tooltip, [role=tooltip]')].some(node => node.getClientRects().length)`),
-    true, 'hovering a commit title shows no duplicate popup')
+    await verifyQuietHover(page, '.history-subject > .file-name')
   }
   const pixels = await page.evaluate(`(() => {
     const canvas = document.querySelector('.history-canvas')
@@ -138,6 +129,58 @@ async function historyBaseline(page, data) {
     'Path src/editor.txt: ' + await git(data.local, 'log', '--full-history', '--format=%H', ...args, '--', 'src/editor.txt'),
   ].join('\n\n') + '\n')
   await capture(page, 'history')
+}
+
+/** Moves the real WebView pointer onto a visible Git control and verifies no hover popup renders. */
+async function verifyQuietHover(page, selector) {
+  const point = await until(selector + ' visible under pointer', () => page.evaluate(`(() => {
+    const target = document.querySelector(${JSON.stringify(selector)})
+    if (!target) return false
+    const rect = target.getBoundingClientRect()
+    const x = Math.round(rect.left + Math.min(rect.width / 2, 50))
+    const y = Math.round(rect.top + rect.height / 2)
+    return target.contains(document.elementFromPoint(x, y)) && { x, y }
+  })()`))
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  // Wait past the old 600 ms delay so the assertion catches the original ref tooltip.
+  await page.evaluate('new Promise(resolve => setTimeout(resolve, 800))')
+  assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.matches(':hover')`),
+    true, selector + ' real pointer hover')
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.n-tooltip, [role=tooltip]')]
+    .filter(node => node.getClientRects().length).map(node => node.textContent.trim())`), [], selector + ' shows no tooltip')
+}
+
+/** Exercises the history tree, branch selector and remote table using the real fixture data. */
+async function verifyGitHoverSurfaces(page) {
+  await verifyQuietHover(page, '.history-refs .n-tree-node-content__text > .file-name')
+  assert.equal(await page.evaluate(`!!document.querySelector('.history-refs [aria-label$=" · HEAD"]')`), true)
+  await capture(page, 'history-head-hover')
+  await verifyQuietHover(page, '.history-ref-header .history-side-title')
+  await select(page, 'button[aria-label="筛选"]')
+  await verifyQuietHover(page, '.history-filters .n-checkbox')
+  await waitText(page, '选择引用并填写文件路径后可用')
+  await select(page, 'button[aria-label="筛选"]')
+
+  await select(page, 'button[aria-label="选择分支"]')
+  await verifyQuietHover(page, '.branch-picker-tree .n-tree-node-content__text > .file-name')
+  await verifyQuietHover(page, '.branch-picker > strong')
+  await input(page, '.branch-picker input', 'feature/editor')
+  await click(page, 'feature/editor', '.branch-picker-tree .n-tree-node-content__text')
+  await until('selected full branch name', () => page.evaluate(
+    'document.querySelector(".branch-picker-actions .file-name")?.textContent === "feature/editor"',
+  ))
+  await capture(page, 'branch-picker-hover')
+  await select(page, 'button[aria-label="选择分支"]')
+
+  await clickMenu(page, 'button[aria-label="Git 菜单"]', '远程仓库设置')
+  await verifyQuietHover(page, '.git-remotes-dialog [data-remote="origin"] td:nth-child(2)')
+  await select(page, '.git-remotes-dialog [data-remote="origin"]')
+  await click(page, '完整地址', '.remote-addresses summary')
+  await until('full remote address is available by choice', () => page.evaluate(
+    '!!document.querySelector(".remote-addresses[open] .remote-address-row code")',
+  ))
+  await capture(page, 'remote-addresses')
+  await click(page, '关闭', '.git-remotes-dialog button')
 }
 
 /** Enters a value in an actual rendered input and sends its native input event. */
@@ -560,6 +603,7 @@ async function main() {
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
   await click(page, 'notes.txt', '.n-tree-node-content__text')
   await historyBaseline(page, data)
+  if (phase === 'hover') await verifyGitHoverSurfaces(page)
   if (phase === 'g0') await baseline(page)
   else await verifyHistory(page, data)
   if (phase === 'g2') {

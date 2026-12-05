@@ -128,3 +128,11 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 最终构建通过 G2 文件勾选与暂存区提交、G5 日常 Git、M3 的 20,050 条历史与归因，以及类型检查、7 项前端和 11 项 Rust 测试。G2 在确认期间修改真实工作树，拒绝过期候选，并保留了编辑器草稿。M3 首批 764.6 ms，跳至第 20,000 条约 669.6 ms，最高保留 10 个提交行 DOM。
 
 [回归日志](../../runtime/artifacts/workbench-scroll/desktop-tests.txt) · [滚动采样与尺寸记录](../../runtime/artifacts/workbench-scroll/measurements.json) · [自动保存记录](../../runtime/artifacts/workbench-scroll/autosave.json) · [滚轮与布局复验脚本](../../scripts/test-wheel-desktop.mjs) · [自动保存复验脚本](../../scripts/test-autosave-desktop.mjs) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-05 Git 悬浮弹层复验
+
+旧 Windows release 复现了历史引用树的 HEAD 悬浮弹层。历史分支树、仓库标题、分支选择器、远程地址表取消了重复的自动提示。仓库引用保留完整辅助名称，分支选择器在选中后显示完整名称。跟随重命名的启用条件改为行内提示，选中远程后可以主动展开完整地址。
+
+通过原构建目录的 Windows release。在隔离的真实 Git 仓库中，向 WebView2 发出鼠标移动并停留 800 ms，验证提交标题、HEAD 行、历史仓库标题、跟随重命名、分支行及标题和远程地址均无 Tooltip。完整分支名、远程地址展开、历史组合筛选和窄窗口回归通过。类型检查、7 项前端测试和 11 项 Rust 测试通过。可执行文件修改时间为北京时间 15:23:22，SHA-256 为 `66A301212687A90BCFBFF6A9887C06FE709FF826467DD360DB6354229168971F`。
+
+[HEAD 悬浮截图](../../runtime/artifacts/git-ux/hover/history-head-hover.png) · [分支选择器截图](../../runtime/artifacts/git-ux/hover/branch-picker-hover.png) · [完整远程地址](../../runtime/artifacts/git-ux/hover/remote-addresses.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)

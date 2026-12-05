@@ -1,7 +1,7 @@
 <!-- Manage the active repository's local remote configuration without fetching or pushing. -->
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { NAlert, NButton, NDataTable, NInput, NModal, NTooltip } from 'naive-ui'
+import { NAlert, NButton, NDataTable, NInput, NModal } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import BlLoading from './BlLoading.vue'
 import { advancedRead } from './git-advanced'
@@ -24,12 +24,10 @@ const picked = computed(() => rows.value.find(row => row.name === selected.value
 const writable = computed(() => snapshot.value?.writable && !snapshot.value.operation && !action.value && !loading.value && !saving.value && !props.git.loading.value)
 let generation = 0
 
+// Keep the table compact. Selecting a row exposes its complete masked addresses below.
 const columns: DataTableColumns<RemoteConfiguration> = [
-  { title: '名称', key: 'name', width: 142, ellipsis: { tooltip: true } },
-  { title: '仓库地址', key: 'address', ellipsis: true, render: row => h(NTooltip, { delay: 400 }, {
-    trigger: () => h('span', { class: 'file-name' }, row.fetchUrls[0] ?? row.pushUrls[0] ?? '无地址'),
-    default: () => row.fetchUrls[0] ?? row.pushUrls[0] ?? '无地址',
-  }) },
+  { title: '名称', key: 'name', width: 142, ellipsis: { tooltip: false } },
+  { title: '仓库地址', key: 'address', ellipsis: { tooltip: false }, render: row => row.fetchUrls[0] ?? row.pushUrls[0] ?? '无地址' },
   { title: '操作', key: 'action', width: 118, render: row => h(NButton, {
     quaternary: true, size: 'tiny', onClick: (event: MouseEvent) => { event.stopPropagation(); selectRow(row) },
   }, { default: () => row.editable ? '选择' : '查看地址' }) },

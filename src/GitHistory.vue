@@ -5,7 +5,7 @@ import { Clock3, Copy, GitBranch, Search, SlidersHorizontal, UserRound, X } from
 import FileTypeIcon from './FileTypeIcon.vue'
 import { NIcon } from 'naive-ui'
 // Present native commit pages, bounded on-screen graph rows, and exact revision navigation.
-import { NAlert, NButton, NCheckbox, NDropdown, NInput, NInputNumber, NSelect, NSplit, NTooltip, NTree } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NDropdown, NInput, NInputNumber, NSelect, NSplit, NTree } from 'naive-ui'
 import type { TreeOption } from 'naive-ui'
 import { filterTree, insertTreeLeaf, treeGroup } from './git-tree'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -132,14 +132,17 @@ function selectReference(keys: Array<string | number>, options: Array<TreeOption
   compactPane.value = 'log'
 }
 
-/** Gives real refs a context menu without changing either the history scope or the checkout. */
+/** Returns accessible full ref labels and the existing context action. Does not select or change a ref. */
 function refNodeProps({ option }: { option: TreeOption }) {
   const key = option.key
-  if (typeof key !== 'string' || !key.startsWith('refs/')) return {}
-  return { onContextmenu: (event: MouseEvent) => {
-    event.preventDefault()
-    emit('refMenu', key, event)
-  } }
+  if (typeof key !== 'string' || typeof option.fullName !== 'string') return {}
+  return {
+    'aria-label': String(option.label) + ' · ' + option.fullName,
+    onContextmenu: key.startsWith('refs/') ? (event: MouseEvent) => {
+      event.preventDefault()
+      emit('refMenu', key, event)
+    } : undefined,
+  }
 }
 
 /** Opens the selected ref's ancestor folders and makes the current branch visible in the tree. */
@@ -161,16 +164,11 @@ function logTime(value: string) {
   return Number.isNaN(parsed.valueOf()) ? value : localDayAndTime.format(parsed)
 }
 
-/** Renders a compact ref label with its full name and independent live-branch marker. */
+/** Returns a compact tree label with the live-branch marker. Does not open an overlay. */
 function renderReference({ option }: { option: TreeOption }) {
   const label = String(option.label)
-  const fullName = typeof option.fullName === 'string' ? option.fullName : undefined
   const marker = option.key === currentRef.value && option.key !== 'HEAD' ? ' · 当前' : ''
-  if (!fullName) return label
-  return h(NTooltip, { delay: 600 }, {
-    trigger: () => h('span', { class: 'file-name' }, label + marker),
-    default: () => fullName,
-  })
+  return typeof option.fullName === 'string' ? h('span', { class: 'file-name' }, label + marker) : label
 }
 
 /** Clears explicit query conditions while keeping the selected history scope. */
@@ -620,10 +618,9 @@ onBeforeUnmount(() => {
       <NInput v-model:value="since" size="tiny" clearable placeholder="起始日期 (YYYY-MM-DD)" />
       <NInput v-model:value="until" size="tiny" clearable placeholder="截止日期 (YYYY-MM-DD)" />
       <NInput v-model:value="fileFilter" size="tiny" clearable placeholder="仓库相对路径" />
-      <NTooltip>
-        <template #trigger><span><NCheckbox v-model:checked="follow" :disabled="!followAllowed" size="small">跟随重命名</NCheckbox></span></template>
-        选择单个引用并输入仓库内的文件路径
-      </NTooltip>
+      <NCheckbox v-model:checked="follow" :disabled="!followAllowed" size="small"
+        :aria-describedby="!followAllowed ? 'history-follow-hint' : undefined">跟随重命名</NCheckbox>
+      <small v-if="!followAllowed" id="history-follow-hint" class="side-note">选择引用并填写文件路径后可用</small>
       <NButton size="tiny" quaternary :disabled="!filterCount && !search" @click="clearFilters">清除筛选</NButton>
     </div>
     <div v-if="compareControls" class="history-toolbar history-filters">
@@ -652,10 +649,7 @@ onBeforeUnmount(() => {
     <div v-show="!activityVisible" class="history-content" :data-pane="compactPane">
       <aside class="history-refs" aria-label="分支与标签">
         <div class="history-ref-header">
-          <NTooltip>
-            <template #trigger><strong class="history-side-title file-name">{{ repo || '当前仓库' }}</strong></template>
-            {{ repositoryRoot }}
-          </NTooltip>
+          <strong class="history-side-title file-name" :aria-description="repositoryRoot">{{ repo || '当前仓库' }}</strong>
           <NButton size="tiny" quaternary aria-label="定位当前分支" @click="locateCurrent"><NIcon :component="GitBranch" /></NButton>
         </div>
         <NInput v-model:value="refSearch" size="tiny" clearable placeholder="搜索分支或标签" aria-label="搜索分支或标签" />

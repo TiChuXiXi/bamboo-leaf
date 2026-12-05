@@ -1,7 +1,7 @@
 <!-- Pick and browse real branches in the active BambooLeaf worktree. -->
 <script setup lang="ts">
 import { computed, h, nextTick, ref, watch } from 'vue'
-import { NButton, NDropdown, NInput, NTooltip, NTree } from 'naive-ui'
+import { NButton, NDropdown, NInput, NTree } from 'naive-ui'
 import type { TreeOption } from 'naive-ui'
 import type { Branch, GitWorkspace } from './git-workspace'
 import { branchCommands, branchRef, remoteBranch } from './git-branches'
@@ -88,14 +88,10 @@ function searchKey(event: KeyboardEvent) {
   }
 }
 
-/** Shows full branch names independently of visual truncation. */
+/** Returns a compact label for a real branch, or plain text for a group. Does not open an overlay. */
 function renderLabel({ option }: { option: TreeOption }) {
-  const branch = typeof option.key === 'string' ? map.value.get(option.key) : undefined
-  if (!branch) return String(option.label)
-  return h(NTooltip, { delay: 600 }, {
-    trigger: () => h('span', { class: 'file-name' }, String(option.label)),
-    default: () => branchRef(branch),
-  })
+  const label = String(option.label)
+  return typeof option.key === 'string' && map.value.has(option.key) ? h('span', { class: 'file-name' }, label) : label
 }
 
 /** Stores favorites in the existing per-worktree renderer preference. */
@@ -123,12 +119,13 @@ function nodeProps({ option }: { option: TreeOption }) {
     else run('browse', branch)
   }
   return {
+    'aria-label': String(option.label) + ' · ' + branchRef(branch),
     onDblclick: activate,
     onKeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') activate() },
   }
 }
 
-/** Renders the reference with an accessible tooltip that retains its complete Git identity. */
+/** Stores the selected branch key for the explicit action buttons. Does not change the checkout. */
 function selectBranch(keys: Array<string | number>) {
   const key = keys[0]
   if (typeof key === 'string' && map.value.has(key)) selected.value = key
@@ -151,10 +148,9 @@ watch(opened, async value => {
 
 <template>
   <section class="branch-picker" aria-label="分支选择器">
-    <NTooltip :delay="600">
-      <template #trigger><strong class="file-name">{{ git.chosen.value?.id || root.replaceAll('\\', '/').split('/').at(-1) || '当前仓库' }} · {{ current ?? '未处于分支' }}</strong></template>
-      {{ root }}
-    </NTooltip>
+    <strong class="file-name" :aria-description="root">
+      {{ git.chosen.value?.id || root.replaceAll('\\', '/').split('/').at(-1) || '当前仓库' }} · {{ current ?? '未处于分支' }}
+    </strong>
     <NInput v-model:value="search" size="small" clearable placeholder="搜索本地或远程分支" aria-label="搜索本地或远程分支" @keydown="searchKey" />
     <NTree v-model:expanded-keys="expanded" block-line expand-on-click virtual-scroll class="branch-picker-tree"
       :style="search.trim() ? { height: 'min(' + (Math.max(1, displayed.length) * 28 + 8) + 'px, 285px, 43vh)' } : undefined"

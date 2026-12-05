@@ -977,7 +977,8 @@ button { font: inherit; }
 .branch-picker { width: min(360px, calc(100vw - 42px)); display: grid; gap: 8px; }
 .branch-picker-tree { height: min(285px, 43vh); overflow: auto; }
 .branch-picker-actions, .git-task-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
-.branch-picker-actions > .file-name { flex: 1; }
+/* Let the selected branch's full name wrap beside its available actions. */
+.branch-picker-actions > .file-name { flex: 1; white-space: normal; overflow-wrap: anywhere; }
 .git-task-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 28px); overflow: auto; }
 .git-task-dialog label, .git-task-context { display: grid; gap: 5px; }
 .git-task-context { overflow-wrap: anywhere; }
