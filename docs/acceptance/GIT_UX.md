@@ -1,0 +1,10 @@
+# BambooLeaf Git 专项交互重构验收
+
+范围见 [G0～G5 和 GUX-01～GUX-16](../design/BAMBOOLEAF_GIT_UX_REDESIGN.md#11-分阶段实施)。
+
+## G0 · 基线
+
+- 2026-12-05，Windows release、Git 2.49.0.windows.1。运行 `runtime/node-v22.23.2-win-x64/node.exe scripts/test-git-ux-desktop.mjs g0`，在系统临时目录创建一个工作树、bare remote 和第二个 clone。
+- CLI 核对真实 worktree root、HEAD、5 个提交、3 个本地分支、3 个远程跟踪分支、远程 HEAD 与带注释的标签。页面 5 个 OID 顺序与相同范围的 `git log --topo-order` 一致，三父合并占用三条通道。基线的全仓库图没有复现错误单轨。原图的实际仓库及过滤条件未提供，不能确认其具体成因。路径过滤 `src/editor.txt` 在同一工作树只返回 3 个提交。该路径过滤及子目录隐式范围需要在界面标明边界。
+- [工作台](../../src/App.vue)默认左栏延伸到历史底部。[历史](../../src/GitHistory.vue)引用树是平铺分组，稀疏图重算只看显式过滤。[本地历史服务](../../src-tauri/src/history.rs)默认读取本地分支、远程跟踪分支、标签及 HEAD，工作区子目录还会限定路径。[变更](../../src/GitPanel.vue)将 Index 与工作区并列暴露。[高级操作](../../src/GitAdvanced.vue)与顶栏菜单复用同一个通用窗口。
+- 原始截图和 CLI 记录在本地 `runtime/artifacts/git-ux/g0/`。包括历史布局、筛选、分支菜单及远程窗口。
