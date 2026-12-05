@@ -144,3 +144,11 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 原构建目录的 Windows release 通过类型检查、7 项前端测试和 11 项 Rust 测试。程序构建时间为北京时间 15:36:46。
 
 [双栏截图](../../runtime/artifacts/git-ux/diff-unfold/history-side-context.png) · [统一截图](../../runtime/artifacts/git-ux/diff-unfold/history-unified-context.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-05 差异重复定位复验
+
+旧版跳到唯一差异后会禁用两个箭头，滚到未修改区域后仍无法用箭头定位。新版只在没有差异时禁用箭头。到了第一处或最后一处，继续向同一方向点击会重新定位该处。
+
+在真实 Git 测试仓库中，历史对比验证单处差异，工作区对比验证两处间距较大的差异。双栏和统一视图均通过先跳转、滚离、再次跳转的重复验证，首尾差异也可反复到达。7 项前端和 11 项 Rust 测试通过，Windows release 从原构建目录生成，时间为北京时间 15:42:05。首次测试的定位断言通过，测试工具直接关闭窗口时等待超时。复验在关闭 Diff 标签后正常退出。
+
+[双栏复验截图](../../runtime/artifacts/git-ux/diff-navigation/history-side-context.png) · [统一复验截图](../../runtime/artifacts/git-ux/diff-navigation/history-unified-context.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)

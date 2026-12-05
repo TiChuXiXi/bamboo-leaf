@@ -344,9 +344,9 @@ async function gitWorkflow(page, root) {
     'document.querySelector(".diff-block-count")?.textContent.trim() === "1 处差异"',
   ))
   await clickSelector(page, '[aria-label="下一差异"]')
-  await until('the only hunk is current and both boundaries are disabled', () => page.evaluate(
+  await until('the only hunk is current and can be revisited', () => page.evaluate(
     'document.querySelector(".diff-block-count")?.textContent.trim() === "1 / 1" && '
-    + 'document.querySelector(\'[aria-label="上一差异"]\')?.disabled && document.querySelector(\'[aria-label="下一差异"]\')?.disabled',
+    + 'document.querySelector(\'[aria-label="上一差异"]\')?.disabled === false && document.querySelector(\'[aria-label="下一差异"]\')?.disabled === false',
   ))
   await input(page, '.git-mutations textarea', 'docs: record the UI overflow test')
   await until('ready commit composer', () => page.evaluate('[...document.querySelectorAll(".git-commit-actions button")].some(button => button.textContent.trim() === "提交" && !button.disabled)'))

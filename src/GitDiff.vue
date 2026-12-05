@@ -38,8 +38,7 @@ const busy = ref(false)
 const diff = shallowRef<Comparison>()
 const block = ref(-1)
 const count = ref(0)
-const canPrevious = computed(() => count.value > 0 && block.value !== 0)
-const canNext = computed(() => block.value + 1 < count.value)
+
 const openHunks = ref(false)
 const hunks = shallowRef<Hunks>()
 const hunkError = ref('')
@@ -176,11 +175,13 @@ async function reload() {
   }
 }
 
-/** Reveals a real changed chunk. With no current location, next starts at the first and previous at the last. */
+/** Jumps to the adjacent chunk in the requested direction. At an endpoint, reveals that chunk again. */
 function navigate(direction: -1 | 1) {
   const view = merge?.b ?? unified
-  if (!view || !(direction < 0 ? canPrevious.value : canNext.value)) return
-  const next = block.value < 0 ? (direction > 0 ? 0 : count.value - 1) : block.value + direction
+  if (!view || count.value === 0) return
+  const last = count.value - 1
+  // Clamp the target so scrolling away never makes the first or last chunk unreachable.
+  const next = block.value < 0 ? (direction > 0 ? 0 : last) : Math.max(0, Math.min(last, block.value + direction))
   const chunk = getChunks(view.state)?.chunks[next]
   if (!chunk) return
   const position = Math.min(view.state.doc.length, chunk.fromB)
@@ -297,8 +298,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="git-diff-hunk-actions">
         <span v-if="count" class="diff-block-count" role="status" :title="count + ' 个差异块'">{{ block < 0 ? count + ' 处差异' : (block + 1) + ' / ' + count }}</span>
-        <NButton quaternary size="tiny" :disabled="!canPrevious" title="上一差异" aria-label="上一差异" @click="navigate(-1)"><NIcon :component="ArrowUp" /></NButton>
-        <NButton quaternary size="tiny" :disabled="!canNext" title="下一差异" aria-label="下一差异" @click="navigate(1)"><NIcon :component="ArrowDown" /></NButton>
+        <NButton quaternary size="tiny" :disabled="count === 0" title="上一差异" aria-label="上一差异" @click="navigate(-1)"><NIcon :component="ArrowUp" /></NButton>
+        <NButton quaternary size="tiny" :disabled="count === 0" title="下一差异" aria-label="下一差异" @click="navigate(1)"><NIcon :component="ArrowDown" /></NButton>
         <NPopover v-if="!fixed" trigger="click" placement="bottom-end" :show-arrow="false">
           <template #trigger><NButton size="small" quaternary title="比较操作" aria-label="比较操作"><NIcon :component="SlidersHorizontal" /></NButton></template>
           <div class="diff-options">

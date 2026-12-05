@@ -10,6 +10,7 @@ import { click, clickMenu, close, cleanup, edit, launch, runtime, until, waitTex
 const exec = promisify(execFile)
 const phase = process.argv[2] ?? 'g0'
 const output = join(runtime, 'artifacts', 'git-ux', phase)
+const fullDiffFixture = phase === 'diff-unfold' || phase === 'diff-navigation'
 
 /** Executes Git in the specified isolated folder and returns its textual output. */
 async function git(cwd, ...args) {
@@ -39,7 +40,7 @@ async function fixture() {
   await git(local, 'config', 'core.autocrlf', 'false')
   await mkdir(join(local, 'src'))
   // The full-context regression puts a long unchanged range after one changed line.
-  const editorContext = phase === 'diff-unfold'
+  const editorContext = fullDiffFixture
     ? Array.from({ length: 160 }, (_, index) => 'Unchanged context ' + String(index + 1).padStart(3, '0') + '\n').join('')
     : ''
   await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n' + editorContext)
@@ -218,6 +219,38 @@ async function verifyUnfoldedLayout(page, label, panes) {
   assert.equal(await page.evaluate('!!document.querySelector(".git-diff-host [contenteditable=true]")'), false)
 }
 
+/** Scrolls away from the changed lines and checks that either arrow can still reveal an endpoint. */
+async function verifyRepeatDiffJump(page, panes, first, last = first) {
+  const viewport = panes === 2 ? '.git-diff-host .cm-mergeView' : '.git-diff-host .cm-scroller'
+  const total = first === last ? 1 : 2
+  // Exercise the next endpoint twice and then the previous endpoint twice.
+  for (const [button, marker, current] of [
+    ['下一差异', first, 1], ['下一差异', last, total], ['下一差异', last, total],
+    ['上一差异', first, 1], ['上一差异', first, 1],
+  ]) {
+    await until('scroll away from the Diff chunk', () => page.evaluate(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(viewport)})
+      const middle = (scroller.scrollHeight - scroller.clientHeight) / 2
+      scroller.scrollTop = middle
+      return middle > 400 && Math.abs(scroller.scrollTop - middle) < 2
+    })()`))
+    const selector = '.git-diff button[aria-label="' + button + '"]'
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.disabled`), false,
+      button + ' remains available after scrolling away')
+    await select(page, selector)
+    await until(button + ' reveals ' + marker, () => page.evaluate(`(() => {
+      const bounds = document.querySelector(${JSON.stringify(viewport)})?.getBoundingClientRect()
+      const line = [...document.querySelectorAll('.git-diff-host .cm-line')].find(
+        item => item.textContent.trim() === ${JSON.stringify(marker)},
+      )
+      const count = document.querySelector('.diff-block-count')?.textContent.trim()
+      const place = line?.getBoundingClientRect()
+      return !!bounds && !!place && place.top >= bounds.top && place.bottom <= bounds.bottom
+        && count === ${JSON.stringify(current + ' / ' + total)}
+    })()`))
+  }
+}
+
 /** Opens a real file from history and the working tree, then checks both full-context Diff layouts. */
 async function verifyUnfoldedDiff(page, data) {
   const changedCommit = await git(data.local, 'log', '-1', '--format=%H', '--grep=^Improve the editor$')
@@ -230,15 +263,21 @@ async function verifyUnfoldedDiff(page, data) {
   })()`))
   await waitText(page, '历史比较 · 只读')
   await verifyUnfoldedLayout(page, '双栏', 2)
+  if (phase === 'diff-navigation') await verifyRepeatDiffJump(page, 2, 'main branch')
   await capture(page, 'history-side-context')
   await verifyUnfoldedLayout(page, '统一', 1)
+  if (phase === 'diff-navigation') await verifyRepeatDiffJump(page, 1, 'main branch')
   await capture(page, 'history-unified-context')
   await select(page, 'button[aria-label="关闭 Diff"]')
   await select(page, 'button[aria-label="关闭历史"]')
 
   const editor = join(data.local, 'src/editor.txt')
   const version = await git(data.local, 'show', 'HEAD:src/editor.txt')
-  await writeFile(editor, version.replace(/^main branch/, 'working edit') + '\n')
+  const working = version.replace(/^main branch/, 'working edit')
+  // Keep two widely separated changes for endpoint navigation in the working-tree case.
+  await writeFile(editor, (phase === 'diff-navigation'
+    ? working.replace('Unchanged context 150', 'working edit near end')
+    : working) + '\n')
   await select(page, 'button[aria-label="Git 变更"]')
   await until('actual working-tree comparison', () => page.evaluate(`(() => {
     const file = document.querySelector('.git-file[title="src/editor.txt"]')
@@ -247,8 +286,14 @@ async function verifyUnfoldedDiff(page, data) {
     return true
   })()`))
   await verifyUnfoldedLayout(page, '双栏', 2)
+  if (phase === 'diff-navigation') await verifyRepeatDiffJump(page, 2, 'working edit', 'working edit near end')
   await verifyUnfoldedLayout(page, '统一', 1)
+  if (phase === 'diff-navigation') {
+    await verifyRepeatDiffJump(page, 1, 'working edit', 'working edit near end')
+    console.log('PASS both Diff layouts revisit single and multiple change endpoints after scrolling away')
+  }
   console.log('PASS unchanged source is visible in both layouts of history and working-tree Diff')
+  await select(page, 'button[aria-label="关闭 Diff"]')
 }
 
 /** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
@@ -661,7 +706,7 @@ async function main() {
   await historyBaseline(page, data)
   if (phase === 'hover') await verifyGitHoverSurfaces(page)
   if (phase === 'g0') await baseline(page)
-  else if (phase === 'diff-unfold') await verifyUnfoldedDiff(page, data)
+  else if (fullDiffFixture) await verifyUnfoldedDiff(page, data)
   else await verifyHistory(page, data)
   if (phase === 'g2') {
     try { await verifyCommit(page, data) }
