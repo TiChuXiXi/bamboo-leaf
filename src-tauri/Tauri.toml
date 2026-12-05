@@ -2,7 +2,7 @@
 # Brand the application binary and windows for current development builds.
 productName = "BambooLeaf"
 mainBinaryName = "BambooLeaf"
-version = "0.2.1"
+version = "0.2.2"
 identifier = "local.codeworkspace.desktop"
 
 [build]
@@ -47,14 +47,15 @@ icon = ["icons/icon.ico"]
 "../docs/THIRD_PARTY.md" = "licenses/THIRD_PARTY.md"
 
 [bundle.windows.webviewInstallMode]
-# The Microsoft Evergreen runtime installer is available even when the machine is offline.
-type = "offlineInstaller"
-silent = true
+# The installer hook checks for the runtime and downloads it only when necessary.
+type = "skip"
 
 [bundle.windows.nsis]
 # Preserve the existing application identifier and per-user installation registry.
 installMode = "currentUser"
 languages = ["SimpChinese", "English"]
+# Check Windows and WebView2 before copying the application files.
+installerHooks = "installer-hooks.nsh"
 # Setup uses the separate installer artwork. Application and uninstall resources use the product icon.
 installerIcon = "icons/installer.ico"
 uninstallerIcon = "icons/icon.ico"

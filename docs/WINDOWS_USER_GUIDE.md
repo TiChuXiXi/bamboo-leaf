@@ -2,10 +2,15 @@
 
 ## 安装与升级
 
-1. 下载 [BambooLeaf 0.2.0 Windows x64 预发行安装包](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.0)，对照验收报告的 SHA-256 校验。
-2. 运行安装程序，选择应用程序目录。安装以当前 Windows 用户为范围。安装包内含微软 WebView2 Evergreen 独立安装程序和 ripgrep。WebView2 已安装时沿用现有运行时。
-3. 启动后打开项目文件夹。需要 Git 时安装 Git for Windows、将 Git 加入 PATH，然后重开工作台。系统 Git 管理认证。没有 Git 的环境仍可打开、编辑和搜索普通文件。
-4. 0.2.0 候选版从 0.1.0 静默原位升级存在已知异常。已有安装时，请先保存并关闭工作台、备份数据，并确认需要的配置可恢复；升级验证结果见验收报告。
+目前支持 **Windows 10 和 Windows 11 的 64 位桌面版**。新安装流程在复制 BambooLeaf 文件前检查系统和 WebView2 Runtime。
+
+1. 从 [GitHub 发布页面](https://github.com/TiChuXiXi/bamboo-leaf/releases)下载 Windows x64 安装包，并对照对应版本的 SHA-256 校验。
+2. 运行安装程序并选择目录。已安装 WebView2 时直接继续；缺少时安装程序会联网从微软下载并安装，确认就绪后再安装 BambooLeaf。应用按当前 Windows 用户安装，安装包内含 ripgrep。
+3. 如果自动下载或安装失败，安装程序会提示原因及操作，并提供[微软 WebView2 下载页面](https://developer.microsoft.com/microsoft-edge/webview2/)的打开入口。先检查网络并重试；如果当前电脑离线，可在另一台联网电脑下载 **Evergreen 独立安装程序的 x64 版本**，拷贝到当前电脑安装，再重新运行 BambooLeaf 安装程序。
+4. 启动后打开项目文件夹。需要 Git 时安装 Git for Windows、将 Git 加入 PATH，然后重开工作台。没有 Git 的环境仍可打开、编辑和搜索普通文件。
+5. 从旧版本静默原位升级存在待复验的问题。已有安装时，请先保存并关闭工作台；升级验证结果见验收报告。
+
+0.2.2 起使用上述按需下载流程。已发布的 0.2.1 安装包仍内置 WebView2 离线安装程序。
 
 单机候选安装包未做 Authenticode 签名。版本、哈希、安装升级证据和已知限制见[最终验收报告](acceptance/M6.md)。
 
