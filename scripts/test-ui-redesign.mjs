@@ -10,6 +10,7 @@ const verify = process.argv.includes('--verify')
 const workflow = process.argv.includes('--workflow')
 const idleSample = process.argv.includes('--idle')
 const selectionOnly = process.argv.includes('--selection')
+const gutterOnly = process.argv.includes('--gutter')
 const output = process.argv.find((value, index) => index > 1 && !value.startsWith('--'))
 if (!output) throw Error('Provide an output directory for screenshots and measurements.')
 await mkdir(output, { recursive: true })
@@ -53,6 +54,13 @@ async function fixture() {
   await git(root, 'config', 'user.email', 'fixture@example.test')
   const line = '长行内容 '.repeat(240)
   await writeFile(join(root, 'Long.md'), '# Before\n' + line + '\n')
+  if (gutterOnly) {
+    // Real TypeScript folds near the top and beside a four-digit line number exercise both lanes.
+    const lines = ['function firstFold() {', '  return 11', '}',
+      ...Array.from({ length: 1000 }, (_, index) => '// Fixture line ' + (index + 1)),
+      'function lastFold() {', '  return 19', '}', '']
+    await writeFile(join(root, 'GutterFixture.ts'), lines.join('\n'))
+  }
   await writeFile(join(root, 'legacy.txt'), Buffer.from([0xff, 0xfe, 0x2d, 0x4e, 0x0d, 0, 0x0a, 0]))
   const deep = join(root, 'a-very-long-folder-name-for-the-project-tree', 'deeper-project-folder')
   await mkdir(deep, { recursive: true })
@@ -222,6 +230,67 @@ async function verifyTextSelection(page) {
   ))
   await capture(page, 'source-selection')
   console.log('PASS preview and palette drag, sidebar labels, editable HEX text and actual source selection')
+}
+
+/** Reads the rendered arrow and number beside a real source line, or null while it is offscreen. */
+function gutterRow(page, source) {
+  return page.evaluate(`(() => {
+    const editor = document.querySelector('.editor-host .cm-editor')
+    const line = [...editor.querySelectorAll('.cm-line')].find(row => row.textContent.includes(${JSON.stringify(source)}))
+    if (!line) return null
+    const top = line.getBoundingClientRect().top
+    const atLine = selector => [...editor.querySelectorAll(selector)].find(row =>
+      row.getBoundingClientRect().height > 0 && Math.abs(row.getBoundingClientRect().top - top) < 2)
+    const number = atLine('.cm-lineNumbers .cm-gutterElement')
+    const fold = atLine('.cm-foldGutter .cm-gutterElement:has(>span)')
+    if (!number || !fold) return null
+    const numbers = number.getBoundingClientRect()
+    const arrow = fold.getBoundingClientRect()
+    const marker = fold.firstElementChild.getBoundingClientRect()
+    return {
+      number: number.textContent, numberWidth: numbers.width, numberEnd: numbers.right, arrowStart: arrow.left,
+      arrowWidth: arrow.width, markerWidth: marker.width,
+      x: Math.floor(arrow.right - 2), y: Math.round((arrow.top + arrow.bottom) / 2),
+    }
+  })()`)
+}
+
+/** Verifies the reserved lanes and real fold actions with small and four-digit line numbers. */
+async function verifyEditorGutter(page) {
+  await viewport(page, 1660, 960)
+  await clickSelector(page, '[aria-label="工作台设置"]')
+  await click(page, '深色', '.theme-card')
+  await click(page, '保存设置', '.appearance-footer button')
+  await until('dark settings saved', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
+  await openFile(page, 'GutterFixture.ts')
+  const top = await until('a fold beside line one', () => gutterRow(page, 'function firstFold()'))
+  if (top.arrowWidth < 22) await capture(page, 'gutter-baseline')
+  assert.equal(top.number, '1')
+  assert.ok(top.arrowWidth >= 22 && top.markerWidth >= 21 && top.arrowStart >= top.numberEnd - 1, JSON.stringify(top))
+  await capture(page, 'gutter-dark')
+  // Capture the visible gutter at native scale for a readable side-by-side comparison with the reference.
+  const detail = await page.send('Page.captureScreenshot', { format: 'png', clip: {
+    x: Math.floor(top.numberEnd - top.numberWidth), y: Math.max(0, top.y - 14), width: 272, height: 166, scale: 1,
+  } })
+  await writeFile(join(output, 'gutter-detail.png'), Buffer.from(detail.data, 'base64'))
+
+  // Clicking close to the outer edge must toggle the actual fold, even away from the glyph.
+  for (const folded of [true, false]) {
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x: top.x, y: top.y })
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: top.x, y: top.y })
+    await until(folded ? 'first function collapsed' : 'first function expanded', () => page.evaluate(
+      '!!document.querySelector(".editor-host .cm-foldPlaceholder") === ' + folded,
+    ))
+    if (folded) await capture(page, 'gutter-folded')
+  }
+  await page.evaluate('document.querySelector(".editor-host .cm-content").focus()')
+  await pressKey(page, 'End', 35, 2)
+  const end = await until('four-digit number and fold visible together', () => gutterRow(page, 'function lastFold()'))
+  assert.equal(end.number, '1004')
+  assert.ok(end.numberWidth >= top.numberWidth && end.arrowWidth === top.arrowWidth && end.arrowStart >= end.numberEnd - 1,
+    JSON.stringify({ top, end }))
+  await capture(page, 'gutter-four-digits')
+  console.log('PASS independent number and fold lanes, edge-click collapse and expand, and four-digit line numbers')
 }
 
 /** Checks that clicking an actual folder label, icon or arrow can open and close lazily loaded folders. */
@@ -649,6 +718,11 @@ async function main() {
   await waitText(page, 'Long.md')
   if (selectionOnly) {
     await verifyTextSelection(page)
+    await close(round)
+    return
+  }
+  if (gutterOnly) {
+    await verifyEditorGutter(page)
     await close(round)
     return
   }

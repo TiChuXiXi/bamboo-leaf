@@ -153,3 +153,11 @@ Windows WebView2 用真实鼠标事件验证设置预览、取色器和文件树
 标准 Windows release 在两个隔离项目中通过验证。全局设置保存后重新打开设置和重启应用，都显示「全局默认」。独立设置项目主题后，重启仍显示「当前项目」，另一个项目继续使用全局主题。类型检查、7 项前端测试、11 项 Rust 测试及 M5 完整桌面回归通过。可执行文件修改时间为北京时间 16:37:16。
 
 [旧版复现](../../runtime/artifacts/UI/theme-scope/scope-baseline.png) · [全局范围回显](../../runtime/artifacts/UI/theme-scope/global-reopened.png) · [项目范围回显](../../runtime/artifacts/UI/theme-scope/project-reopened.png) · [第二个项目继承全局](../../runtime/artifacts/UI/theme-scope/sibling-global.png) · [桌面复验脚本](../../scripts/test-m5-desktop.mjs)
+
+## 2026-12-05 编辑器行号与折叠箭头
+
+行号保留右对齐，宽度按位数扩展。折叠箭头居中放置，独立列宽至少 22 CSS px，并随编辑器字号增大。
+
+旧版在隔离 Git 仓库中测得折叠列宽约 9.8 CSS px。新版 Windows release 打开真实 TypeScript 文件，点击箭头列边缘可折叠及展开函数。第 1004 行的行号与箭头均完整可见。代码地图与双栏 Diff 专项回归通过，类型检查、7 项前端测试和 11 项 Rust 测试通过。原构建目录的可执行文件修改时间为北京时间 16:44:50。
+
+[旧版对比](../../runtime/artifacts/UI/editor-gutter/gutter-baseline.png) · [新版局部](../../runtime/artifacts/UI/editor-gutter/gutter-detail.png) · [折叠状态](../../runtime/artifacts/UI/editor-gutter/gutter-folded.png) · [四位行号](../../runtime/artifacts/UI/editor-gutter/gutter-four-digits.png) · [桌面复验脚本](../../scripts/test-ui-redesign.mjs)

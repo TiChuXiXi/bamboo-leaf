@@ -39,6 +39,13 @@ const editorTheme = EditorView.theme({
   '.cm-gutters, .cm-panels': {
     backgroundColor: 'var(--panel)', color: 'var(--syntax-gutter, var(--muted))', borderColor: 'var(--border)',
   },
+  // Line numbers grow with their digits. Folding gets a separate full-width target at every font size.
+  '.cm-lineNumbers .cm-gutterElement': {
+    minWidth: 'calc(3ch + 14px)', paddingInline: '8px 6px', textAlign: 'end', fontVariantNumeric: 'tabular-nums',
+  },
+  '.cm-foldGutter': { minInlineSize: 'max(22px, 1.6em)', textAlign: 'center' },
+  '.cm-foldGutter .cm-gutterElement > span': { display: 'block', padding: '0', fontFamily: 'var(--font)' },
+  '.cm-foldGutter .cm-gutterElement > span:hover': { color: 'var(--accent)' },
   // CodeMirror paints selection below source lines, so an opaque active row would hide its selected text.
   '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--syntax-line, var(--selected)) 54%, transparent)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--syntax-line, var(--selected))' },
