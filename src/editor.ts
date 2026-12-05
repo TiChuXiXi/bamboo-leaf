@@ -1,9 +1,9 @@
 // Build CodeMirror states for tabs and load the selected language only on demand.
 import { basicSetup } from 'codemirror'
-import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
-import { HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
+import { Compartment, EditorSelection, EditorState, RangeSetBuilder } from '@codemirror/state'
+import { foldedRanges, foldState, HighlightStyle, LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { EditorView, keymap } from '@codemirror/view'
+import { EditorView, GutterMarker, gutterLineClass, keymap } from '@codemirror/view'
 import { gotoLine, openSearchPanel, search, setSearchQuery } from '@codemirror/search'
 import { createApp, markRaw } from 'vue'
 import EditorSearch from './EditorSearch.vue'
@@ -11,6 +11,21 @@ import type { DocumentInfo, TabPosition } from './ipc'
 import { sourceOverview } from './code-overview'
 
 const codeOverview = sourceOverview()
+
+// Keep the fold icon on the existing gutter row, which survives replacement of the native text marker.
+const foldedLineMarker = new class extends GutterMarker { readonly elementClass = 'cm-foldedLine' }()
+const foldedGutter = gutterLineClass.compute([foldState, 'doc'], state => {
+  const builder = new RangeSetBuilder<GutterMarker>()
+  let previous = -1
+  for (const ranges = foldedRanges(state).iter(); ranges.value; ranges.next()) {
+    const start = state.doc.lineAt(ranges.from).from
+    // Several fold ranges may start on the same source row, which only needs one marker.
+    if (start === previous) continue
+    builder.add(start, start, foldedLineMarker)
+    previous = start
+  }
+  return builder.finish()
+})
 
 /** Creates the editor-owned search panel. CodeMirror supplies the view and destroys the Vue instance. */
 const editorSearch = search({
@@ -44,8 +59,18 @@ const editorTheme = EditorView.theme({
     minWidth: 'calc(3ch + 14px)', paddingInline: '8px 6px', textAlign: 'end', fontVariantNumeric: 'tabular-nums',
   },
   '.cm-foldGutter': { minInlineSize: 'max(22px, 1.6em)', textAlign: 'center' },
-  '.cm-foldGutter .cm-gutterElement > span': { display: 'block', padding: '0', fontFamily: 'var(--font)' },
-  '.cm-foldGutter .cm-gutterElement > span:hover': { color: 'var(--accent)' },
+  // Draw the same chevron around the center of the first visual row for both fold states.
+  '.cm-foldGutter .cm-gutterElement:has(> span)': { position: 'relative', cursor: 'pointer' },
+  '.cm-foldGutter .cm-gutterElement > span': { display: 'block', padding: '0', opacity: '0' },
+  '.cm-foldGutter .cm-gutterElement:has(> span)::after': {
+    content: '""', position: 'absolute', left: '50%', top: 'calc(var(--editor-line-height) * .5em)',
+    width: '1.14em', height: '1.14em', backgroundColor: 'currentColor', pointerEvents: 'none',
+    clipPath: 'polygon(34% 14%, 75% 50%, 34% 86%, 25% 76%, 56% 50%, 25% 24%)',
+    transform: 'translate(-50%, -50%) rotate(90deg)', transition: 'transform 160ms ease-out',
+  },
+  '.cm-foldGutter .cm-gutterElement.cm-foldedLine::after': { transform: 'translate(-50%, -50%) rotate(0deg)' },
+  '.cm-foldGutter .cm-gutterElement:hover::after': { backgroundColor: 'var(--accent)' },
+  '@media (prefers-reduced-motion: reduce)': { '.cm-foldGutter .cm-gutterElement:has(> span)::after': { transition: 'none' } },
   // CodeMirror paints selection below source lines, so an opaque active row would hide its selected text.
   '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--syntax-line, var(--selected)) 54%, transparent)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--syntax-line, var(--selected))' },
@@ -78,7 +103,7 @@ export function createEditor(document: DocumentInfo, position?: TabPosition) {
     doc,
     selection: EditorSelection.single(Math.min(position?.anchor ?? 0, doc.length), Math.min(position?.head ?? 0, doc.length)),
     extensions: [
-      minimal ? [] : [basicSetup, semanticHighlight, codeOverview], editorSearch, editorTheme, language.of([]), wrap.of([]),
+      minimal ? [] : [basicSetup, foldedGutter, semanticHighlight, codeOverview], editorSearch, editorTheme, language.of([]), wrap.of([]),
       EditorState.readOnly.of(document.readOnly),
       EditorView.editable.of(!document.readOnly),
     ],

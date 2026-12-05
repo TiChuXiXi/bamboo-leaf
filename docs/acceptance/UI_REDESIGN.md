@@ -161,3 +161,11 @@ Windows WebView2 用真实鼠标事件验证设置预览、取色器和文件树
 旧版在隔离 Git 仓库中测得折叠列宽约 9.8 CSS px。新版 Windows release 打开真实 TypeScript 文件，点击箭头列边缘可折叠及展开函数。第 1004 行的行号与箭头均完整可见。代码地图与双栏 Diff 专项回归通过，类型检查、7 项前端测试和 11 项 Rust 测试通过。原构建目录的可执行文件修改时间为北京时间 16:44:50。
 
 [旧版对比](../../runtime/artifacts/UI/editor-gutter/gutter-baseline.png) · [新版局部](../../runtime/artifacts/UI/editor-gutter/gutter-detail.png) · [折叠状态](../../runtime/artifacts/UI/editor-gutter/gutter-folded.png) · [四位行号](../../runtime/artifacts/UI/editor-gutter/gutter-four-digits.png) · [桌面复验脚本](../../scripts/test-ui-redesign.mjs)
+
+## 2026-12-05 折叠箭头旋转
+
+展开和折叠共用同一枚等宽等高的箭头图形。图形保持在行首视觉行的中心，随 CodeMirror 的真实折叠状态旋转 90°，过渡时长为 160 ms。系统减少动态效果开启时直接切换方向。
+
+标准 Windows release 在真实 TypeScript 文件中复测折叠列边缘点击、相同中心和尺寸、展开及折叠的中间角度、减少动态效果，以及第 1004 行的完整行号。代码地图、双栏 Diff、类型检查、7 项前端测试和 11 项 Rust 测试通过。原构建目录的可执行文件修改时间为北京时间 16:52:30。
+
+[展开](../../runtime/artifacts/UI/editor-fold-animation/gutter-detail.png) · [折叠](../../runtime/artifacts/UI/editor-fold-animation/gutter-detail-folded.png) · [动画角度实测](../../runtime/artifacts/UI/editor-fold-animation/fold-motion.json) · [旧字符箭头](../../runtime/artifacts/UI/editor-fold-animation/gutter-symbol-baseline.png)

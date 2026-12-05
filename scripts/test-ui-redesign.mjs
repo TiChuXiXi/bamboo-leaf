@@ -247,42 +247,114 @@ function gutterRow(page, source) {
     const numbers = number.getBoundingClientRect()
     const arrow = fold.getBoundingClientRect()
     const marker = fold.firstElementChild.getBoundingClientRect()
+    const icon = getComputedStyle(fold, '::after')
+    const matrix = new DOMMatrix(icon.transform === 'none' ? undefined : icon.transform)
     return {
       number: number.textContent, numberWidth: numbers.width, numberEnd: numbers.right, arrowStart: arrow.left,
       arrowWidth: arrow.width, markerWidth: marker.width,
       x: Math.floor(arrow.right - 2), y: Math.round((arrow.top + arrow.bottom) / 2),
+      shape: icon.clipPath, size: [icon.width, icon.height], duration: icon.transitionDuration,
+      center: [arrow.left + parseFloat(icon.left), arrow.top + parseFloat(icon.top)],
+      angle: Math.round(Math.atan2(matrix.b, matrix.a) * 180 / Math.PI),
     }
+  })()`)
+}
+
+/** Captures the gutter and adjacent code at native scale around the supplied source row. */
+async function captureGutterDetail(page, row, name) {
+  const detail = await page.send('Page.captureScreenshot', { format: 'png', clip: {
+    x: Math.floor(row.numberEnd - row.numberWidth), y: Math.max(0, row.y - 14), width: 272, height: 166, scale: 1,
+  } })
+  await writeFile(join(output, name + '.png'), Buffer.from(detail.data, 'base64'))
+}
+
+/** Records angles during actual fold transitions, independently of the test runner's timing. */
+async function recordFoldMotion(page) {
+  await page.evaluate(`(() => {
+    window.foldTransitions = []
+    // The gutter row stays mounted while CodeMirror swaps its inner marker.
+    const isFold = event => event.propertyName === 'transform' && event.pseudoElement === '::after' &&
+      event.target.matches('.cm-foldGutter .cm-gutterElement')
+    document.addEventListener('transitionstart', event => {
+      if (!isFold(event)) return
+      const trace = { angles: [], ended: false }
+      window.foldTransitions.push(trace)
+      const sample = () => {
+        if (trace.ended) return
+        const matrix = new DOMMatrix(getComputedStyle(event.target, '::after').transform)
+        trace.angles.push(Math.atan2(matrix.b, matrix.a) * 180 / Math.PI)
+        requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+    const finish = event => {
+      if (!isFold(event)) return
+      const trace = window.foldTransitions.at(-1)
+      if (trace) {
+        trace.ended = true
+        trace.completed = event.type === 'transitionend'
+        trace.duration = event.elapsedTime
+      }
+    }
+    document.addEventListener('transitionend', finish)
+    document.addEventListener('transitioncancel', finish)
   })()`)
 }
 
 /** Verifies the reserved lanes and real fold actions with small and four-digit line numbers. */
 async function verifyEditorGutter(page) {
   await viewport(page, 1660, 960)
+  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
   await clickSelector(page, '[aria-label="工作台设置"]')
   await click(page, '深色', '.theme-card')
   await click(page, '保存设置', '.appearance-footer button')
   await until('dark settings saved', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
   await openFile(page, 'GutterFixture.ts')
   const top = await until('a fold beside line one', () => gutterRow(page, 'function firstFold()'))
-  if (top.arrowWidth < 22) await capture(page, 'gutter-baseline')
+  if (top.shape === 'none') await captureGutterDetail(page, top, 'gutter-symbol-baseline')
   assert.equal(top.number, '1')
   assert.ok(top.arrowWidth >= 22 && top.markerWidth >= 21 && top.arrowStart >= top.numberEnd - 1, JSON.stringify(top))
+  assert.ok(top.shape.startsWith('polygon') && top.angle === 90 && top.size[0] === top.size[1], JSON.stringify(top))
   await capture(page, 'gutter-dark')
-  // Capture the visible gutter at native scale for a readable side-by-side comparison with the reference.
-  const detail = await page.send('Page.captureScreenshot', { format: 'png', clip: {
-    x: Math.floor(top.numberEnd - top.numberWidth), y: Math.max(0, top.y - 14), width: 272, height: 166, scale: 1,
-  } })
-  await writeFile(join(output, 'gutter-detail.png'), Buffer.from(detail.data, 'base64'))
+  await captureGutterDetail(page, top, 'gutter-detail')
+  await recordFoldMotion(page)
 
-  // Clicking close to the outer edge must toggle the actual fold, even away from the glyph.
-  for (const folded of [true, false]) {
+  /** Clicks the outer edge to toggle the actual fold, away from the chevron itself. */
+  const toggleFold = async folded => {
     await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x: top.x, y: top.y })
     await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: top.x, y: top.y })
     await until(folded ? 'first function collapsed' : 'first function expanded', () => page.evaluate(
       '!!document.querySelector(".editor-host .cm-foldPlaceholder") === ' + folded,
     ))
-    if (folded) await capture(page, 'gutter-folded')
   }
+  for (const [index, folded] of [true, false].entries()) {
+    await toggleFold(folded)
+    const trace = await until('a real transition ran to completion', () => page.evaluate(
+      'window.foldTransitions[' + index + ']?.ended && window.foldTransitions[' + index + ']',
+    ))
+    assert.ok(trace.completed && Math.abs(trace.duration - 0.16) < 0.01 &&
+      trace.angles.some(angle => angle > 3 && angle < 87), JSON.stringify(trace))
+    const row = await gutterRow(page, 'function firstFold()')
+    assert.equal(row.angle, folded ? 0 : 90)
+    assert.deepEqual(row.center, top.center)
+    assert.deepEqual(row.size, top.size)
+    assert.equal(row.shape, top.shape)
+    if (folded) {
+      await capture(page, 'gutter-folded')
+      await captureGutterDetail(page, row, 'gutter-detail-folded')
+    }
+  }
+  const motion = await page.evaluate('window.foldTransitions')
+  await writeFile(join(output, 'fold-motion.json'), JSON.stringify(motion, null, 2) + '\n')
+
+  // Reduced motion keeps the same glyph, actual fold action and end states without rotation in between.
+  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await until('reduced-motion setting applied', async () => (await gutterRow(page, 'function firstFold()')).duration === '0s')
+  await toggleFold(true)
+  assert.equal((await gutterRow(page, 'function firstFold()')).angle, 0)
+  await toggleFold(false)
+  assert.equal((await gutterRow(page, 'function firstFold()')).angle, 90)
+  assert.equal(await page.evaluate('window.foldTransitions.length'), 2)
   await page.evaluate('document.querySelector(".editor-host .cm-content").focus()')
   await pressKey(page, 'End', 35, 2)
   const end = await until('four-digit number and fold visible together', () => gutterRow(page, 'function lastFold()'))
@@ -290,7 +362,7 @@ async function verifyEditorGutter(page) {
   assert.ok(end.numberWidth >= top.numberWidth && end.arrowWidth === top.arrowWidth && end.arrowStart >= end.numberEnd - 1,
     JSON.stringify({ top, end }))
   await capture(page, 'gutter-four-digits')
-  console.log('PASS independent number and fold lanes, edge-click collapse and expand, and four-digit line numbers')
+  console.log('PASS fixed chevron center, rotation in both directions, reduced motion, and four-digit line numbers')
 }
 
 /** Checks that clicking an actual folder label, icon or arrow can open and close lazily loaded folders. */
