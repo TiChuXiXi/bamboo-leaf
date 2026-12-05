@@ -38,14 +38,18 @@ async function fixture() {
   await git(local, 'config', 'commit.gpgsign', 'false')
   await git(local, 'config', 'core.autocrlf', 'false')
   await mkdir(join(local, 'src'))
-  await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n')
+  // The full-context regression puts a long unchanged range after one changed line.
+  const editorContext = phase === 'diff-unfold'
+    ? Array.from({ length: 160 }, (_, index) => 'Unchanged context ' + String(index + 1).padStart(3, '0') + '\n').join('')
+    : ''
+  await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n' + editorContext)
   await writeFile(join(local, 'notes.txt'), 'initial notes\n')
   await git(local, 'add', '.')
   await gitAt(local, '2026-10-25T09:00:00+08:00', 'commit', '-qm', 'Initial workspace')
   const root = await git(local, 'rev-parse', 'HEAD')
   await git(local, 'branch', 'feature/editor')
   await git(local, 'branch', 'release/next')
-  await writeFile(join(local, 'src', 'editor.txt'), 'main branch\nline two\nline three\n')
+  await writeFile(join(local, 'src', 'editor.txt'), 'main branch\nline two\nline three\n' + editorContext)
   await gitAt(local, '2026-12-03T09:00:00+08:00', 'commit', '-qam', 'Improve the editor')
   await git(local, 'switch', 'feature/editor')
   await writeFile(join(local, 'feature.txt'), 'feature\n')
@@ -193,6 +197,58 @@ async function input(page, selector, value) {
     field.dispatchEvent(new Event('input', { bubbles: true }))
     return true
   })()`))
+}
+
+/** Verifies the complete document remains scrollable in the requested layout of the open Diff. */
+async function verifyUnfoldedLayout(page, label, panes) {
+  await click(page, label, '.diff-view-toggle button')
+  const editors = '.git-diff-host .cm-editor'
+  const viewport = panes === 2 ? '.git-diff-host .cm-mergeView' : '.git-diff-host .cm-scroller'
+  await until(label + ' rendered comparison', () => page.evaluate(`document.querySelectorAll(${JSON.stringify(editors)}).length === ${panes}
+    && document.querySelector('.git-diff-host .cm-content')?.innerText.length > 0`))
+  assert.equal(await page.evaluate('document.querySelectorAll(".git-diff-host .cm-collapsedLines").length'), 0,
+    label + ' has no folded unchanged lines')
+  await until(label + ' can scroll through its unchanged middle', () => page.evaluate(`(() => {
+    const scroller = document.querySelector(${JSON.stringify(viewport)})
+    if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return false
+    scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) / 2
+    const contents = [...document.querySelectorAll('.git-diff-host .cm-content')]
+    return contents.length === ${panes} && contents.every(content => content.textContent.includes('Unchanged context 080'))
+  })()`))
+  assert.equal(await page.evaluate('!!document.querySelector(".git-diff-host [contenteditable=true]")'), false)
+}
+
+/** Opens a real file from history and the working tree, then checks both full-context Diff layouts. */
+async function verifyUnfoldedDiff(page, data) {
+  const changedCommit = await git(data.local, 'log', '-1', '--format=%H', '--grep=^Improve the editor$')
+  await select(page, '.history-row[data-commit="' + changedCommit + '"]')
+  await until('actual history file comparison', () => page.evaluate(`(() => {
+    const file = document.querySelector('.history-detail-files .history-change')
+    if (!file?.textContent.includes('src/editor.txt')) return false
+    file.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+  await waitText(page, '历史比较 · 只读')
+  await verifyUnfoldedLayout(page, '双栏', 2)
+  await capture(page, 'history-side-context')
+  await verifyUnfoldedLayout(page, '统一', 1)
+  await capture(page, 'history-unified-context')
+  await select(page, 'button[aria-label="关闭 Diff"]')
+  await select(page, 'button[aria-label="关闭历史"]')
+
+  const editor = join(data.local, 'src/editor.txt')
+  const version = await git(data.local, 'show', 'HEAD:src/editor.txt')
+  await writeFile(editor, version.replace(/^main branch/, 'working edit') + '\n')
+  await select(page, 'button[aria-label="Git 变更"]')
+  await until('actual working-tree comparison', () => page.evaluate(`(() => {
+    const file = document.querySelector('.git-file[title="src/editor.txt"]')
+    if (!file?.getClientRects().length) return false
+    file.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    return true
+  })()`))
+  await verifyUnfoldedLayout(page, '双栏', 2)
+  await verifyUnfoldedLayout(page, '统一', 1)
+  console.log('PASS unchanged source is visible in both layouts of history and working-tree Diff')
 }
 
 /** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
@@ -605,6 +661,7 @@ async function main() {
   await historyBaseline(page, data)
   if (phase === 'hover') await verifyGitHoverSurfaces(page)
   if (phase === 'g0') await baseline(page)
+  else if (phase === 'diff-unfold') await verifyUnfoldedDiff(page, data)
   else await verifyHistory(page, data)
   if (phase === 'g2') {
     try { await verifyCommit(page, data) }

@@ -74,8 +74,7 @@ const appearance = EditorView.theme({
 const readOnly = [lineNumbers(), appearance, EditorState.readOnly.of(true), EditorView.editable.of(false)]
 // Diff supplies its actual target-side chunks. The ordinary editor does not load the merge renderer.
 const codeOverview = sourceOverview(state => getChunks(state)?.chunks ?? [])
-// Keep enough source around a change to show its containing declaration in ordinary files.
-const collapseUnchanged = { margin: 7, minSize: 8 }
+
 
 /** Releases both possible CodeMirror layouts before switching views or leaving the comparison. */
 function destroy() {
@@ -129,17 +128,18 @@ async function draw() {
     return
   }
   if ([left.kind, right.kind].some(kind => kind !== 'text' && kind !== 'absent')) return
+  // Keep unchanged lines in both views so readers can follow the entire document.
   if (display.value === 'side') {
     merge = new MergeView({
       parent: host.value, a: { doc: left.text ?? '', extensions },
       // The overview belongs to the target side so there is one map per comparison.
-      b: { doc: right.text ?? '', extensions: [...extensions, codeOverview] }, collapseUnchanged,
+      b: { doc: right.text ?? '', extensions: [...extensions, codeOverview] },
     })
     count.value = getChunks(merge.b.state)?.chunks.length ?? 0
   } else {
     unified = new EditorView({
       parent: host.value, doc: right.text ?? '',
-      extensions: [...extensions, codeOverview, unifiedMergeView({ original: left.text ?? '', mergeControls: false, collapseUnchanged })],
+      extensions: [...extensions, codeOverview, unifiedMergeView({ original: left.text ?? '', mergeControls: false })],
     })
     count.value = getChunks(unified.state)?.chunks.length ?? 0
   }

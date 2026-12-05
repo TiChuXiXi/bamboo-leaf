@@ -136,3 +136,11 @@ Windows release 用分支时间交错且含三父合并的真实仓库校验顺�
 通过原构建目录的 Windows release。在隔离的真实 Git 仓库中，向 WebView2 发出鼠标移动并停留 800 ms，验证提交标题、HEAD 行、历史仓库标题、跟随重命名、分支行及标题和远程地址均无 Tooltip。完整分支名、远程地址展开、历史组合筛选和窄窗口回归通过。类型检查、7 项前端测试和 11 项 Rust 测试通过。可执行文件修改时间为北京时间 15:23:22，SHA-256 为 `66A301212687A90BCFBFF6A9887C06FE709FF826467DD360DB6354229168971F`。
 
 [HEAD 悬浮截图](../../runtime/artifacts/git-ux/hover/history-head-hover.png) · [分支选择器截图](../../runtime/artifacts/git-ux/hover/branch-picker-hover.png) · [完整远程地址](../../runtime/artifacts/git-ux/hover/remote-addresses.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-05 Diff 完整上下文复验
+
+双栏和统一视图都完整显示未修改的行。隔离 Git 仓库中的文件包含 160 行连续未修改内容。旧版双栏渲染出两条折叠提示。新版在历史对比和工作区对比中分别切换双栏与统一视图，四种场景均可以滚动查看未修改段的中间内容，未出现折叠提示。
+
+原构建目录的 Windows release 通过类型检查、7 项前端测试和 11 项 Rust 测试。程序构建时间为北京时间 15:36:46。
+
+[双栏截图](../../runtime/artifacts/git-ux/diff-unfold/history-side-context.png) · [统一截图](../../runtime/artifacts/git-ux/diff-unfold/history-unified-context.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
