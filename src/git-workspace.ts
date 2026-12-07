@@ -159,27 +159,43 @@ export function useGitWorkspace() {
   let activeId = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending = false
+  let refreshing = false
+  let queuedSince: number | undefined
+  let nextAutomaticRefresh = 0
   let retries = 0
 
-  /** Replaces status and refs only for the active repository's latest request. */
-  async function refresh() {
+  /**
+   * Reads status and refs for the active repository. Only the manual button requests progress.
+   * Resolves after updating the current snapshot, or queues one follow-up if a read or action owns it.
+   */
+  async function refresh(showProgress = false) {
     if (repo.value === null) return
-    if (action.value || loading.value) { pending = true; return }
+    if (action.value || refreshing) {
+      pending = true
+      if (showProgress && refreshing) loading.value = true
+      return
+    }
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    queuedSince = undefined
     const selected = repo.value
     const serial = ++epoch
     pending = false
-    loading.value = true
+    refreshing = true
+    loading.value = showProgress
     try {
-      const [status, branches] = await Promise.all([
+      // A failed read can return before its sibling. Let both finish before starting another pair.
+      const [status, branches] = await Promise.allSettled([
         invoke<Snapshot>('git_snapshot', { repo: selected, ignored: ignored.value }),
         invoke<Refs>('git_refs', { repo: selected }),
       ])
-      if (serial === epoch) {
-        snapshot.value = status
-        refs.value = branches
-        error.value = ''
-        retries = 0
-      }
+      if (serial !== epoch) return
+      if (status.status === 'rejected') throw status.reason
+      if (branches.status === 'rejected') throw branches.reason
+      snapshot.value = status.value
+      refs.value = branches.value
+      error.value = ''
+      retries = 0
     } catch (failed) {
       if (serial === epoch) {
         const code = String(failed)
@@ -196,16 +212,31 @@ export function useGitWorkspace() {
       }
     } finally {
       if (serial === epoch) {
+        refreshing = false
         loading.value = false
+        nextAutomaticRefresh = performance.now() + 750
         if (pending) schedule()
       }
     }
   }
 
-  /** Coalesces file system notifications and refreshes once the caller stops mutating Git. */
+  /** Queues a quiet read for watcher or focus events. Continuous writes cannot postpone it indefinitely. */
   function schedule() {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(() => { void refresh() }, 225)
+    if (repo.value === null) return
+    if (action.value || refreshing) {
+      pending = true
+      return
+    }
+    const now = performance.now()
+    queuedSince ??= now
+    // Wait for a quiet interval, with a deadline so continuous writes still update the list.
+    const afterBurst = Math.min(now + 225, queuedSince + 750)
+    const delay = Math.max(nextAutomaticRefresh, afterBurst) - now
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = undefined
+      void refresh()
+    }, delay)
   }
 
   /** Selects a discovered repository and replaces its external Git metadata subscription. */
@@ -214,6 +245,7 @@ export function useGitWorkspace() {
     if (repo.value !== id) {
       repo.value = id
       epoch++
+      refreshing = false
       loading.value = false
       retries = 0
       snapshot.value = undefined
@@ -234,7 +266,18 @@ export function useGitWorkspace() {
       repos.value = found
       const candidate = found.find(item => item.id === (preferred ?? repo.value)) ?? found[0]
       if (candidate) await select(candidate.id)
-      else { repo.value = null; snapshot.value = undefined; refs.value = undefined }
+      else {
+        // A result from a disappearing repository may still be in flight.
+        epoch++
+        refreshing = false
+        loading.value = false
+        if (timer !== undefined) clearTimeout(timer)
+        timer = undefined
+        queuedSince = undefined
+        repo.value = null
+        snapshot.value = undefined
+        refs.value = undefined
+      }
     } catch (failed) {
       if (request === scope) error.value = gitError(failed)
     }

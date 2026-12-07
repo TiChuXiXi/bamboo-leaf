@@ -246,7 +246,10 @@ async function commit(push: boolean) {
       <div class="git-repository-picker">
         <NSelect :value="repo" size="small" :options="repoOptions" :disabled="!!action" placeholder="选择 Git 仓库" :title="chosen?.root"
           aria-label="Git 仓库" @update:value="git.select" />
-        <NButton quaternary size="small" :loading="loading" title="刷新 Git" aria-label="刷新 Git" @click="git.refresh()"><NIcon :component="RefreshCw" /></NButton>
+        <!-- The icon slot swaps the glyph with the spinner instead of rendering the two side by side. -->
+        <NButton quaternary size="small" :loading="loading" :aria-busy="loading" title="刷新 Git" aria-label="刷新 Git" @click="git.refresh(true)">
+          <template #icon><NIcon :component="RefreshCw" /></template>
+        </NButton>
       </div>
       <div class="git-repository-picker">
         <NInput v-model:value="filter" size="small" placeholder="筛选路径或文件名" aria-label="筛选变更">

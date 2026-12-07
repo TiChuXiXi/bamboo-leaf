@@ -170,3 +170,9 @@ Windows WebView2 在真实 Git 仓库中验证超过 1024 字符的提交摘要�
 M3 桌面回归通过，覆盖三位真实作者、暂存与未保存行、重命名、文件快照及合并父提交。20,050 条历史的首屏耗时 674.8 ms，跳到第 20,000 条耗时 753.5 ms，最多保留 10 个提交行 DOM。 [M3 回归脚本](../../scripts/test-m3-desktop.mjs)
 
 [长记录末尾](../../runtime/artifacts/git-ux/line-commit/full-record-end.png) · [双击选词](../../runtime/artifacts/git-ux/line-commit/dark-word-selection.png) · [跨行选区](../../runtime/artifacts/git-ux/line-commit/dark-multiline-selection.png) · [Alt 点击定位](../../runtime/artifacts/git-ux/line-commit/alt-commit-history.png) · [Windows 版本](../../runtime/cargo-target/release/BambooLeaf.exe)
+
+## 2026-12-07 工作区变更持续刷新复验
+
+后台文件通知触发的 Git 状态查询原先使用手动刷新按钮的忙碌状态。连续写入时按钮反复显示转圈。现在仅点击「刷新 Git」时显示加载动画。文件通知安静 225 ms 后合并查询，连续通知最多延后 750 ms；同一仓库已完成的查询与下一次自动查询至少间隔 750 ms。切换仓库和操作后的状态查询也静默更新。
+
+Windows release 用隔离 Git 仓库复现连续写入忽略文件。修复前观察到刷新按钮启动 10 次。修复后自动刷新期间按钮启动 0 次，持续写入及 20 次密集写入后新增文件均进入变更清单，切换显示忽略项也静默更新。手动刷新启动 1 次并在查询结束后停止。标准 Windows release 构建和 7 项前端测试通过；M2 在真实 Git 仓库中的 Diff、提交、推送到隔离远程及外部暂存变更复验通过。 [复验脚本](../../scripts/test-git-refresh-desktop.mjs) · [刷新日志](../../runtime/artifacts/git-refresh-desktop.log) · [M2 日志](../../runtime/artifacts/git-refresh-m2-desktop.log)
