@@ -707,6 +707,60 @@ async function switchBranch(page, query, label) {
   await click(page, '切换到此分支', '.branch-picker-actions button')
 }
 
+/** Checks the live titlebar controls at wide and zoomed widths and records both layouts. */
+async function verifyGitToolbarLayout(page) {
+  await select(page, 'button[aria-label="Git 变更"]')
+  await until('worktree changes ready', () => page.evaluate('!!document.querySelector(".git-panel .git-groups")'))
+  const layout = `(() => {
+    // Hit-test each control's center and keep the native caption area out of the measured sequence.
+    const array = ['项目菜单', '选择分支', '同步', 'Git 菜单', '查找文件', '顶栏设置'].map(label => {
+      const button = document.querySelector('.toolbar button[aria-label="' + label + '"]')
+      const rect = button.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return { label, left: rect.left, right: rect.right, clickable: hit?.closest('button') === button }
+    })
+    array.push({ label: '标题栏可用空间', left: document.querySelector('.caption-controls')?.getBoundingClientRect().left ?? innerWidth })
+    return array
+  })()`
+  for (const [name, width, height, zoom] of [['wide', 1660, 960, 1], ['compact', 680, 500, 1.5]]) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+    await page.evaluate(`(() => {
+      // A stylesheet survives Vue updating the workbench's inline theme tokens.
+      let style = document.querySelector('#toolbar-audit-zoom')
+      if (!style) {
+        style = document.createElement('style')
+        style.id = 'toolbar-audit-zoom'
+        document.head.append(style)
+      }
+      style.textContent = '.workbench { --ui-scale: ${zoom} !important; }'
+    })()`)
+    if (name === 'compact') {
+      await until('compact sidebar layout', () => page.evaluate('!!document.querySelector(".workbench-split.sidebar-overlay")'))
+      if (await page.evaluate('!!document.querySelector(".workbench-split.sidebar-collapsed")')) {
+        await select(page, 'button[aria-label="Git 变更"]')
+      }
+    }
+    assert.equal(await page.evaluate('Number(getComputedStyle(document.querySelector(".workbench")).zoom)'), zoom)
+    const bounds = await page.evaluate(layout)
+    assert.ok(bounds.slice(0, -1).every((item, index) => item.clickable && item.right <= bounds[index + 1].left + 1),
+      name + ': ' + JSON.stringify(bounds))
+    const fieldEdges = await until(name + ' visible sidebar fields', () => page.evaluate(`(() => {
+      const fields = [...document.querySelectorAll('.git-panel .git-repository-picker')]
+        .map(row => row.firstElementChild.getBoundingClientRect())
+      const viewport = document.querySelector('.git-panel').getBoundingClientRect()
+      return fields.length === 2 && fields.every(rect => rect.width > 0 && rect.right <= viewport.right)
+        ? fields.map(rect => rect.right)
+        : false
+    })()`))
+    assert.ok(Math.abs(fieldEdges[0] - fieldEdges[1]) < 1, name + ' fields align: ' + fieldEdges.join(', '))
+    await capture(page, 'toolbar-' + name)
+  }
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+  await page.evaluate("document.querySelector('#toolbar-audit-zoom').remove()")
+  await capture(page, 'changes-without-branch-summary')
+  await select(page, 'button[aria-label="项目文件"]')
+}
+
 /** Verifies real checkout, explicit targets, tracking, divergence and a rejected push. */
 async function verifySync(page, data) {
   const { local, remote, peer } = data
@@ -963,6 +1017,27 @@ async function main() {
   const round = await launch(data.local, 'git-ux-' + phase, { profile: data.profile })
   const { page } = round
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+  if (phase === 'toolbar-git') {
+    await verifyGitToolbarLayout(page)
+    // Save the fixture changes after capturing them so checkout can proceed on a clean tree.
+    await git(data.local, 'add', '--', 'notes.txt', 'scratch.txt')
+    await git(data.local, 'commit', '-qm', 'Toolbar fixture changes')
+    await until('clean fixture snapshot', () => page.evaluate('document.querySelector(".toolbar-sync")?.innerText.includes("↑1")'))
+    await select(page, 'button[aria-label="同步"]')
+    await waitText(page, '查看待同步提交')
+    await capture(page, 'sync-menu')
+    await select(page, 'button[aria-label="同步"]')
+    await select(page, 'button[aria-label="Git 菜单"]')
+    await waitText(page, '临时保存修改与记录')
+    await capture(page, 'git-menu')
+    await click(page, '版本历史', '.n-dropdown-option-body__label')
+    await until('history opens from the Git menu', () => page.evaluate('!!document.querySelector(".git-history")?.getClientRects().length'))
+    await switchBranch(page, 'feature/editor', 'feature/editor')
+    await until('relocated picker switches Git branch', async () => await git(data.local, 'branch', '--show-current') === 'feature/editor')
+    await close(round)
+    console.log(JSON.stringify({ phase, output, widths: [1660, 680], compactZoom: 1.5, fieldsAligned: true, branchSwitched: true }))
+    return
+  }
   await click(page, 'notes.txt', '.n-tree-node-content__text')
   await historyBaseline(page, data)
   if (phase === 'hover') await verifyGitHoverSurfaces(page)

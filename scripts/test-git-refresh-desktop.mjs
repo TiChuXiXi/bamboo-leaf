@@ -28,8 +28,10 @@ async function exercise() {
     button.click()
     return true
   })()`))
-  await until('initial status', () => page.evaluate(`!!document.querySelector('.git-panel .git-head')
+  await until('initial status', () => page.evaluate(`!!document.querySelector('.git-panel .git-groups')
     && !document.querySelector('${buttonSelector}').classList.contains('n-button--loading')`))
+  // The sidebar starts at its change groups after the repository and filter controls.
+  assert.equal(await page.evaluate(`!!document.querySelector('.git-panel .git-head')`), false)
   await pause(850)
   await page.evaluate(`(() => {
     // Count busy intervals even when a Git read begins and ends between CDP samples.

@@ -272,10 +272,6 @@ async function commit(push: boolean) {
       <p v-if="!repos.length && !error" class="side-note">当前目录及已检查的子目录没有 Git 工作树。</p>
       <p v-if="chosen && !chosen.writable" class="side-note">当前目录是仓库的一部分。写入可在完整工作树中执行。</p>
       <template v-if="snapshot">
-        <span class="git-head" :title="snapshot.head ?? '空仓库'">
-          {{ snapshot.branch ?? '未处于分支' }} · {{ snapshot.head?.slice(0, 12) ?? '空仓库' }}
-          <template v-if="snapshot.upstream"> · {{ snapshot.upstream }} ↑{{ snapshot.ahead ?? 0 }} ↓{{ snapshot.behind ?? 0 }}</template>
-        </span>
         <p v-if="snapshot.operation || snapshot.limited" class="side-note">
           {{ snapshot.operation ? 'Git 操作进行中 · ' + snapshot.operation : '已达到 Git 状态显示上限' }}
         </p>

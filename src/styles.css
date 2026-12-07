@@ -52,13 +52,15 @@ button { font: inherit; }
 }
 .toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1.18fr) minmax(120px, 390px) minmax(0, 0.82fr);
+  /* Reserve both control groups first so a narrow titlebar can compress its search field. */
+  grid-template-columns: minmax(min-content, 1.18fr) minmax(28px, 390px) minmax(min-content, 0.82fr);
   gap: clamp(8px, 1.1vw, 18px);
   padding-inline-start: 18px;
   border-bottom: 1px solid var(--border);
   container-type: inline-size;
 }
-.toolbar-project, .toolbar-commands, .app-brand { display: flex; align-items: center; min-width: 0; }
+.toolbar-project, .toolbar-git, .toolbar-commands, .app-brand { display: flex; align-items: center; min-width: 0; }
+.toolbar-git { flex: none; gap: 7px; }
 .toolbar-project { gap: 12px; }
 .app-brand { flex: none; gap: 7px; }
 .app-brand strong { font-weight: 650; font-size: 16px; }
@@ -68,13 +70,14 @@ button { font: inherit; }
 .caption-drag { align-self: stretch; }
 .toolbar-search { min-width: 0; }
 .toolbar-search .n-button { width: 100%; justify-content: start; }
-.toolbar-search .n-button__content { width: 100%; gap: 8px; color: var(--muted); }
+.toolbar-search .n-button__content { width: 100%; gap: 8px; color: var(--muted); overflow: hidden; }
+.toolbar-search .n-button__content > .n-icon { flex: none; }
 .toolbar-search kbd { margin-inline-start: auto; }
 .toolbar-commands { justify-content: end; gap: 7px; }
-.toolbar-commands .n-button { flex: none; padding-inline: 8px; }
-.toolbar-commands .n-button__content { gap: 5px; }
+.toolbar-git .n-button, .toolbar-commands .n-button { flex: none; padding-inline: 8px; }
+.toolbar-git .n-button__content, .toolbar-commands .n-button__content { gap: 5px; }
 .toolbar-branch .file-name { max-inline-size: 110px; }
-.toolbar-commands .n-icon { font-size: 16px; }
+.toolbar-git .n-icon, .toolbar-commands .n-icon { font-size: 16px; }
 .toolbar-branch .n-icon:first-child, .toolbar-sync .n-icon, .sync-count { color: var(--accent); }
 .sync-count { font-variant-numeric: tabular-nums; }
 .toolbar kbd, .welcome kbd { color: var(--muted); font: inherit; font-size: 0.86em; white-space: nowrap; }
@@ -84,6 +87,9 @@ button { font: inherit; }
   .toolbar-search kbd { display: none; }
 }
 @container (max-width: 630px) {
+  .toolbar-project { gap: 6px; }
+  .toolbar-git { gap: 4px; }
+  .toolbar-project .project-picker .file-name { max-inline-size: 84px; }
   .toolbar-extra, .sync-count { display: none; }
 }
 @container (max-width: 460px) {
@@ -91,8 +97,9 @@ button { font: inherit; }
   .toolbar-project:has(.project-picker) .app-brand { padding-inline-end: 4px; }
   .toolbar-search .n-button { padding-inline: 5px; }
   .toolbar-search span:not(.n-button__content):not(.n-icon) { display: none; }
-  .toolbar-commands { gap: 1px; }
-  .toolbar-commands .n-button { padding-inline: 4px; }
+  .toolbar-git, .toolbar-commands { gap: 1px; }
+  .toolbar-git .n-button, .toolbar-commands .n-button { padding-inline: 4px; }
+  .toolbar-project .project-picker .file-name { max-inline-size: 64px; }
 }
 /* Reserve the system button widths in native DIP, and center their glyphs on the toolbar row. */
 .with-native-caption > .toolbar { position: relative; padding-inline-end: calc(154px / var(--ui-scale, 1)); }
@@ -200,8 +207,9 @@ button { font: inherit; }
 .git-panel, .git-diff { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
 .git-panel { background: var(--panel); }
 .git-panel-controls { display: grid; align-content: start; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
-.git-repository-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
-.git-repository-picker .n-button { padding-inline: 6px; }
+/* Share the same action width above and below so both field edges line up. */
+.git-repository-picker { display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 6px; }
+.git-repository-picker .n-button { padding-inline: 0; }
 .git-groups { flex: 1; min-height: 0; overflow: auto; padding: 3px 8px 8px; }
 .git-group h3 { margin: 8px 0 3px; font-size: 14px; }
 .git-group h3 button {
@@ -218,7 +226,7 @@ button { font: inherit; }
 .git-kind { flex: none; color: var(--muted); font-size: 11px; margin-left: auto; }
 .git-kind[data-group="index"], .git-kind[data-group="untracked"] { color: var(--success); }
 .git-kind[data-group="working"], .git-kind[data-group="conflict"] { color: var(--warning); }
-.git-head, .tree-git-mark { color: var(--accent); }
+.tree-git-mark { color: var(--accent); }
 .tree-git-mark { padding-left: 5px; font-size: 10px; white-space: nowrap; }
 .git-mutations { border-top: 1px solid var(--border); border-bottom: 0; max-height: 53%; overflow: auto; }
 .git-commit-heading, .git-commit-options { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }

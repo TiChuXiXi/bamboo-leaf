@@ -176,3 +176,9 @@ M3 桌面回归通过，覆盖三位真实作者、暂存与未保存行、重�
 后台文件通知触发的 Git 状态查询原先使用手动刷新按钮的忙碌状态。连续写入时按钮反复显示转圈。现在仅点击「刷新 Git」时显示加载动画。文件通知安静 225 ms 后合并查询，连续通知最多延后 750 ms；同一仓库已完成的查询与下一次自动查询至少间隔 750 ms。切换仓库和操作后的状态查询也静默更新。
 
 Windows release 用隔离 Git 仓库复现连续写入忽略文件。修复前观察到刷新按钮启动 10 次。修复后自动刷新期间按钮启动 0 次，持续写入及 20 次密集写入后新增文件均进入变更清单，切换显示忽略项也静默更新。手动刷新启动 1 次并在查询结束后停止。标准 Windows release 构建和 7 项前端测试通过；M2 在真实 Git 仓库中的 Diff、提交、推送到隔离远程及外部暂存变更复验通过。 [复验脚本](../../scripts/test-git-refresh-desktop.mjs) · [刷新日志](../../runtime/artifacts/git-refresh-desktop.log) · [M2 日志](../../runtime/artifacts/git-refresh-m2-desktop.log)
+
+## 2026-12-07 顶栏 Git 工具与变更面板对齐复验
+
+顶栏把分支选择器、同步和 Git 菜单放在项目选择器右侧。变更面板保留切换实际 Git 仓库的下拉框，移除下方的分支、短提交号、上游和同步数摘要。仓库选择框和筛选框共用同宽的右侧操作列。
+
+标准 Windows release 在 1660×960 和 680×500（150% 界面缩放）下通过检查。两条输入框右边缘误差小于 1 px，项目、分支、同步、Git、搜索和设置的点击区域互不覆盖。隔离仓库验证同步与 Git 菜单可打开，从 Git 菜单打开历史，从已移动的分支选择器切换真实 Git 分支。刷新专项回归通过。完整 G3 连续同步尝试中，紧接上一步操作时命中旧快照保护，未完成整条额外回归。本轮只调整布局。 [宽窗口](../../runtime/artifacts/git-ux/toolbar-git/toolbar-wide.png) · [窄窗口](../../runtime/artifacts/git-ux/toolbar-git/toolbar-compact.png) · [运行日志](../../runtime/artifacts/git-toolbar-desktop.log)

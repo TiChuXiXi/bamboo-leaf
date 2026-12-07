@@ -1613,6 +1613,27 @@ onBeforeUnmount(() => {
               <span class="file-name">{{ workspaceName }}</span><NIcon :component="ChevronDown" />
             </NButton>
           </NDropdown>
+          <!-- Keep all three repository actions within reach of the project picker. -->
+          <div v-if="gitRepo !== null" class="toolbar-git" role="group" aria-label="Git 工具" :data-tauri-drag-region="integratedFrame ? '' : undefined">
+            <NPopover v-model:show="branchesOpen" trigger="click" placement="bottom-start" :show-arrow="false">
+              <template #trigger>
+                <NButton size="small" secondary class="toolbar-branch" aria-label="选择分支" :aria-expanded="branchesOpen">
+                  <NIcon :component="GitBranch" /><span class="toolbar-extra file-name">{{ gitSnapshot?.branch ?? '未处于分支' }}</span><NIcon :component="ChevronDown" />
+                </NButton>
+              </template>
+              <GitBranches v-if="branchesOpen" v-model:opened="branchesOpen" :git="git" :dirty="!!dirtyPaths.length" @command="applyBranchCommand" />
+            </NPopover>
+            <NDropdown trigger="click" :options="syncMenu" @select="selectGitMenu">
+              <NButton size="small" quaternary :title="syncTooltip" aria-label="同步" class="toolbar-sync">
+                <NIcon :component="RefreshCw" /><span class="toolbar-extra">同步</span>
+                <span v-if="gitSnapshot?.ahead" class="sync-count">↑{{ gitSnapshot.ahead }}</span>
+                <span v-if="gitSnapshot?.behind" class="sync-count">↓{{ gitSnapshot.behind }}</span>
+              </NButton>
+            </NDropdown>
+            <NDropdown trigger="click" :options="gitMenu" @select="selectGitMenu">
+              <NButton size="small" quaternary aria-label="Git 菜单">Git<NIcon :component="ChevronDown" /></NButton>
+            </NDropdown>
+          </div>
         </div>
         <div v-if="ws.snapshot" class="toolbar-search" :data-tauri-drag-region="integratedFrame ? '' : undefined">
           <NButton size="small" secondary title="查找文件 (Ctrl+P)" aria-label="查找文件" @click="quickSearchOpen = true">
@@ -1621,24 +1642,6 @@ onBeforeUnmount(() => {
         </div>
         <div v-else class="caption-drag" :data-tauri-drag-region="integratedFrame ? '' : undefined" />
         <div class="toolbar-commands" :data-tauri-drag-region="integratedFrame ? '' : undefined">
-          <NPopover v-if="gitRepo !== null" v-model:show="branchesOpen" trigger="click" placement="bottom-end" :show-arrow="false">
-            <template #trigger>
-              <NButton size="small" secondary class="toolbar-branch" aria-label="选择分支" :aria-expanded="branchesOpen">
-                <NIcon :component="GitBranch" /><span class="toolbar-extra file-name">{{ gitSnapshot?.branch ?? '未处于分支' }}</span><NIcon :component="ChevronDown" />
-              </NButton>
-            </template>
-            <GitBranches v-if="branchesOpen" v-model:opened="branchesOpen" :git="git" :dirty="!!dirtyPaths.length" @command="applyBranchCommand" />
-          </NPopover>
-          <NDropdown v-if="gitRepo !== null" trigger="click" :options="syncMenu" @select="selectGitMenu">
-            <NButton size="small" quaternary :title="syncTooltip" aria-label="同步" class="toolbar-sync">
-              <NIcon :component="RefreshCw" /><span class="toolbar-extra">同步</span>
-              <span v-if="gitSnapshot?.ahead" class="sync-count">↑{{ gitSnapshot.ahead }}</span>
-              <span v-if="gitSnapshot?.behind" class="sync-count">↓{{ gitSnapshot.behind }}</span>
-            </NButton>
-          </NDropdown>
-          <NDropdown v-if="gitRepo !== null" trigger="click" :options="gitMenu" @select="selectGitMenu">
-            <NButton size="small" quaternary aria-label="Git 菜单">Git<NIcon :component="ChevronDown" /></NButton>
-          </NDropdown>
           <NButton v-if="!ws.snapshot" quaternary size="small" title="打开文件夹" aria-label="打开文件夹" :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
             <NIcon :component="FolderOpen" />
           </NButton>
