@@ -58,6 +58,8 @@ installMode = "currentUser"
 languages = ["SimpChinese", "English"]
 # Check Windows and WebView2 before copying the application files.
 installerHooks = "installer-hooks.nsh"
+# Use the stock Tauri template with the BambooLeaf maintenance page for in-place upgrades.
+template = "installer-template.nsi"
 # Setup uses the separate installer artwork. Application and uninstall resources use the product icon.
 installerIcon = "icons/installer.ico"
 uninstallerIcon = "icons/icon.ico"
