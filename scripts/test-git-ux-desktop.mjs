@@ -1127,6 +1127,35 @@ async function verifyCompactHistory(page, data, expected) {
   console.log(JSON.stringify({ compactRowHeight: current.rowHeight, graphWidths: [36, 60], currentBranch: expected.current, detachedHead: true }))
 }
 
+/** Checks live ref counts when a new current branch appears before its folder is in the displayed tree. */
+async function verifyRefCountRefresh(page, data) {
+  const filter = 'input[placeholder="搜索分支或标签"]'
+  await select(page, 'button[aria-label="Git 历史"]')
+  await until('native history appears', () => page.evaluate('!!document.querySelector(".history-row")'))
+  await input(page, filter, 'main')
+  await until('tree filtered to main', () => page.evaluate('!!document.querySelector(\'.history-refs [aria-label="main · refs/heads/main"]\')'))
+
+  // The real checkout update adds a single ancestor while its node is excluded by the active search.
+  await git(data.local, 'switch', '-c', 'startup/current')
+  await until('new checkout reaches the renderer', () => page.evaluate(
+    'document.querySelector(".toolbar-branch .file-name")?.textContent === "startup/current"',
+  ))
+  await input(page, filter, '')
+  await select(page, 'button[aria-label="定位当前分支"]')
+  const refs = (await git(data.local, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags')).split(/\r?\n/)
+  const expected = ['heads', 'remotes', 'tags'].map(kind => refs.filter(ref => ref.startsWith('refs/' + kind + '/')).length)
+  const labels = ['本地分支', '远程分支', '标签'].map((label, index) => label + ' (' + expected[index] + ')')
+  await until('all three live ref counts and the nested checkout are visible', () => page.evaluate(`(() => {
+    const tree = document.querySelector('.history-refs')
+    const values = [...tree.querySelectorAll('.n-tree-node-content__text')].map(node => node.textContent)
+    const checked = tree.querySelector('[aria-current="true"]')
+    return ${JSON.stringify(labels)}.every(label => values.includes(label))
+      && checked?.getAttribute('aria-label').endsWith('refs/heads/startup/current')
+  })()`))
+  await capture(page, 'real-ref-counts')
+  console.log(JSON.stringify({ local: expected[0], remote: expected[1], tags: expected[2], branch: 'startup/current' }))
+}
+
 /** Starts and closes only the temporary desktop session and records phase-specific evidence. */
 async function main() {
   await mkdir(output, { recursive: true })
@@ -1167,6 +1196,11 @@ async function main() {
     await until('relocated picker switches Git branch', async () => await git(data.local, 'branch', '--show-current') === 'feature/editor')
     await close(round)
     console.log(JSON.stringify({ phase, output, widths: [1660, 680], compactZoom: 1.5, fieldsAligned: true, branchSwitched: true }))
+    return
+  }
+  if (phase === 'ref-count-refresh') {
+    await verifyRefCountRefresh(page, data)
+    await close(round)
     return
   }
   await click(page, 'notes.txt', '.n-tree-node-content__text')

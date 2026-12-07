@@ -21,7 +21,8 @@ const props = defineProps<{ repo: string; repositoryRoot?: string; remotes?: str
 const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; refMenu: [reference: string, event: MouseEvent]; manage: [oid: string, operation?: 'cherry_pick' | 'revert' | 'tags'] }>()
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
-const references = shallowRef<HistoryReference[]>([])
+// An absent snapshot is still loading; an empty snapshot is a verified Git result.
+const references = shallowRef<HistoryReference[]>()
 const pathLimited = ref(false)
 const reference = ref('all')
 const excludedRef = ref<string>()
@@ -74,7 +75,7 @@ const referenceTree = computed<TreeOption[]>(() => {
   const remotes = new Map<string, { rows: TreeOption[]; count: number }>()
   let localCount = 0
   let tagCount = 0
-  for (const item of references.value) {
+  for (const item of references.value ?? []) {
     const [_, kind, ...parts] = item.name.split('/')
     const label = parts.at(-1) ?? item.name
     const leaf = { key: item.name, fullName: item.name, label: item.symbolic
@@ -104,7 +105,7 @@ const referenceTree = computed<TreeOption[]>(() => {
 })
 const decorations = computed(() => {
   const byCommit = new Map<string, HistoryReference[]>()
-  for (const item of references.value) {
+  for (const item of references.value ?? []) {
     // The symbolic alias has its own tree entry. Decorating with both aliases would repeat the target.
     if (item.symbolic) continue
     const entries = byCommit.get(item.oid) ?? []
@@ -228,7 +229,7 @@ function clearAttributionFilter() {
 const referenceOptions = computed(() => [
   { label: '所有分支与标签', value: 'all' },
   { label: '当前 HEAD', value: 'HEAD' },
-  ...references.value.map(({ name }) => ({ value: name, label: name.replace(/^refs\/(heads|remotes|tags)\//, '$1/').replace(/^heads\//, '') })),
+  ...(references.value ?? []).map(({ name }) => ({ value: name, label: name.replace(/^refs\/(heads|remotes|tags)\//, '$1/').replace(/^heads\//, '') })),
 ])
 const comparisonOptions = computed(() => [
   ...referenceOptions.value.slice(2),
@@ -572,7 +573,7 @@ watch(() => props.repo, () => {
   right.value = null
   rows.value = []
   graphRows.value = []
-  references.value = []
+  references.value = undefined
   nextPage.value = null
   clearFilters()
   excludedRef.value = undefined
@@ -681,9 +682,12 @@ onBeforeUnmount(() => {
           <NButton size="tiny" quaternary :aria-label="branch ? '定位当前分支' : '定位当前提交'" @click="locateCurrent"><NIcon :component="GitBranch" /></NButton>
         </div>
         <NInput v-model:value="refSearch" size="tiny" clearable placeholder="搜索分支或标签" aria-label="搜索分支或标签" />
-        <NTree v-model:expanded-keys="expandedRefs" block-line expand-on-click :indent="14" :theme-overrides="referenceTreeTheme"
-          :data="referenceTree" :pattern="refSearch.trim()" :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps"
-          :render-label="renderReference" :render-prefix="renderReferenceIcon" @update:selected-keys="selectReference" />
+        <!-- Checkout and refs can arrive separately; skip transitions for branches missing from the current tree. -->
+        <NTree v-if="references" v-model:expanded-keys="expandedRefs" :animated="false" block-line expand-on-click
+          :indent="14" :theme-overrides="referenceTreeTheme" :data="referenceTree" :pattern="refSearch.trim()"
+          :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps" :render-label="renderReference"
+          :render-prefix="renderReferenceIcon" @update:selected-keys="selectReference" />
+        <span v-else-if="loading" class="side-note" role="status">正在读取分支与标签…</span>
       </aside>
       <div class="history-list-region" :style="{ '--graph-width': DEFAULT_GRAPH_WIDTH + 'px' }">
         <div ref="columnHeaders" class="history-labels">
