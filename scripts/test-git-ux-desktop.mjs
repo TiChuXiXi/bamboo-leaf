@@ -1010,13 +1010,69 @@ async function baseline(page) {
   await capture(page, 'old-remote-window')
 }
 
+/** Verifies color-only status rows in both themes and checks the independent staging layers. */
+async function verifyFileStatus(page) {
+  await select(page, 'button[aria-label="Git 变更"]')
+  await until('Git file rows visible', () => page.evaluate('!!document.querySelector(".git-panel .git-file[data-status]")'))
+  const readRows = () => page.evaluate(`[...document.querySelectorAll('.git-panel .git-file')].map(button => {
+    const name = button.querySelector('.git-file-path > span')
+    const label = button.getAttribute('aria-label')
+    const color = getComputedStyle(name).color.match(/\\d+/g).slice(0, 3).map(Number)
+    return {
+      path: button.title, status: button.dataset.status, label,
+      color, hasColumn: !!button.querySelector('.git-kind'),
+    }
+  })`)
+  const expected = [
+    ['src/editor.txt', 'M', '修改'], ['src/new-file.txt', 'A', '新增，已暂存'],
+    ['scratch.txt', 'A', '新增'], ['notes.txt', 'D', '删除，已暂存'],
+  ]
+  for (const [theme, panelColor] of [['浅色', '#f5f8f7'], ['深色', '#1b2935']]) {
+    await select(page, 'button[aria-label="顶栏设置"]')
+    await click(page, theme, '.theme-card')
+    await click(page, '保存设置', '.appearance-footer button')
+    await until(theme + ' Git panel palette', () => page.evaluate(`!document.querySelector('.appearance-dialog')
+      && getComputedStyle(document.querySelector('.workbench')).getPropertyValue('--panel').trim() === '${panelColor}'`))
+    const rows = await readRows()
+    assert.ok(rows.every(row => !row.hasColumn))
+    for (const [path, status, label] of expected) {
+      const row = rows.find(item => item.path === path && item.status === status)
+      assert.ok(row?.label.endsWith(label), theme + ': ' + path + ' ' + JSON.stringify(rows))
+      const [red, green, blue] = row.color
+      const matches = status === 'M' ? blue > red + 45 && blue > green + 25
+        : status === 'A' ? red > blue + 45 && red > green + 45
+          : Math.max(red, green, blue) - Math.min(red, green, blue) < 25
+      assert.ok(matches, theme + ': ' + path + ' ' + row.color.join(', '))
+    }
+    await capture(page, theme === '浅色' ? 'file-status-light' : 'file-status-dark')
+  }
+
+  await clickMenu(page, 'button[aria-label="更多变更操作"]', '显示暂存区')
+  const split = (await readRows()).filter(row => row.path === 'notes.txt')
+  assert.deepEqual(split.map(row => row.status).sort(), ['D', 'M'])
+  console.log(JSON.stringify({ themes: ['light', 'dark'], paths: expected.map(([path]) => path), split: split.map(row => row.status) }))
+}
+
 /** Starts and closes only the temporary desktop session and records phase-specific evidence. */
 async function main() {
   await mkdir(output, { recursive: true })
   const data = await fixture()
+  if (phase === 'file-status') {
+    // The same path has a staged modification and an unstaged deletion.
+    await git(data.local, 'add', '--', 'notes.txt')
+    await unlink(join(data.local, 'notes.txt'))
+    await writeFile(join(data.local, 'src', 'editor.txt'), 'modified source\n')
+    await writeFile(join(data.local, 'src', 'new-file.txt'), 'new source\n')
+    await git(data.local, 'add', '--', 'src/new-file.txt')
+  }
   const round = await launch(data.local, 'git-ux-' + phase, { profile: data.profile })
   const { page } = round
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
+  if (phase === 'file-status') {
+    await verifyFileStatus(page)
+    await close(round)
+    return
+  }
   if (phase === 'toolbar-git') {
     await verifyGitToolbarLayout(page)
     // Save the fixture changes after capturing them so checkout can proceed on a clean tree.

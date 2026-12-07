@@ -2,9 +2,8 @@
 <script setup lang="ts">
 import BlLoading from './BlLoading.vue'
 import { computed, ref, shallowRef, watch } from 'vue'
-import type { Component } from 'vue'
 import { NAlert, NButton, NCheckbox, NDropdown, NIcon, NInput, NSelect } from 'naive-ui'
-import { ArrowRight, ChevronDown, Minus, Pencil, Plus, RefreshCw, Search, TriangleAlert } from '@lucide/vue'
+import { ChevronDown, RefreshCw, Search } from '@lucide/vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import { advancedLabels } from './git-advanced'
 import { gitError } from './git-workspace'
@@ -87,9 +86,9 @@ const pushDestination = computed(() => {
 const commitCount = computed(() => professional.value ? staged.value.length : selectedPaths.value.length)
 const commitMessage = computed(() => [msg.value.trim(), body.value.trim()].filter(Boolean).join('\n\n'))
 const canCommit = computed(() => writable.value && !!commitMessage.value && (commitCount.value > 0 || professional.value && amend.value))
-// Text and an icon distinguish changes in every theme, including custom low-saturation palettes.
-const statusIcons: Record<string, Component | undefined> = {
-  新增: Plus, 删除: Minus, 修改: Pencil, 重命名: ArrowRight, 冲突: TriangleAlert,
+// Status names are still available to assistive technology after removing the visible column.
+const statusLabels: Record<string, string> = {
+  M: '修改', A: '新增', D: '删除', R: '重命名', C: '复制', T: '类型变更', U: '冲突', '!': '忽略',
 }
 const fileActions = computed(() => [
   { label: '查看差异', key: 'diff' },
@@ -172,13 +171,22 @@ function runFileAction(key: string) {
   else if (key === 'history') emit('history', menu.row.path)
 }
 
-/** Formats a status using the matching comparison baseline. Returns the visible status word. */
-function label(row: Change, group: GroupId) {
-  if (row.conflict) return '冲突'
-  if (row.untracked) return '新增'
-  if (row.ignored) return '忽略'
-  const code = group === 'index' || (group === 'selected' && row.index !== '.') ? row.index : row.worktree
-  return ({ M: '修改', A: '新增', D: '删除', R: '重命名', C: '复制', T: '类型' })[code] ?? code
+/** Returns the Git status code for a change row and its comparison group without changing the snapshot. */
+function statusCode(row: Change, group: GroupId): string {
+  if (row.conflict) return 'U'
+  if (row.untracked) return 'A'
+  if (row.ignored) return '!'
+  if (group === 'index') return row.index
+  // The combined list surfaces a deletion on disk even when an earlier edit is staged.
+  if (group === 'selected' && row.worktree !== 'D' && row.index !== '.') return row.index
+  return row.worktree
+}
+
+/** Returns the accessible path and change status for a row in the given group. No side effects. */
+function rowLabel(row: Change, group: GroupId): string {
+  const code = statusCode(row, group)
+  const staged = group === 'selected' && row.index !== '.' ? '，已暂存' : ''
+  return row.path + '，' + (statusLabels[code] ?? code) + staged
 }
 
 /** Reviews a single-repository commit and runs it against the exact accepted index or candidate tree. */
@@ -301,17 +309,13 @@ async function commit(push: boolean) {
             :disabled="!writable" :aria-label="group.label + ' ' + row.path"
             @update:checked="checked => choose([row.path], group.id, checked)" />
           <NButton quaternary size="tiny" class="git-file" :aria-pressed="activeRow?.path === row.path && activeRow.group === group.id"
+            :data-status="statusCode(row, group.id)" :aria-label="rowLabel(row, group.id)"
             :title="row.original ? row.original + ' → ' + row.path : row.path" @click="activateRow(row, group.id)" @dblclick="compare(row, group.id)" @keydown.enter.stop="compare(row, group.id)">
             <template #icon><FileTypeIcon :path="row.path" /></template>
             <span class="git-file-path">
               <span class="file-name">{{ row.path.split('/').at(-1) }}</span>
               <small v-if="row.path.includes('/')" class="file-name">{{ row.path.slice(0, row.path.lastIndexOf('/')) }}</small>
             </span>
-            <span class="git-kind" :data-group="group.id" :data-status="label(row, group.id)">
-              <NIcon v-if="statusIcons[label(row, group.id)]" aria-hidden="true"
-                :component="statusIcons[label(row, group.id)]" />{{ label(row, group.id) }}
-            </span>
-            <small v-if="!professional && row.index !== '.' && !row.conflict" class="side-note">已暂存</small>
           </NButton>
           <NButton v-if="professional && (group.id === 'working' || group.id === 'untracked')" quaternary size="tiny" aria-label="暂存文件"
             title="暂存" :disabled="!writable" @click="git.run('stage', { paths: [row.path] })">+</NButton>

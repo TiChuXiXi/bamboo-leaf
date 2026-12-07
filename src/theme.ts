@@ -30,6 +30,9 @@ interface ThemeTokens {
 const typography = { font: '"Segoe UI", "Microsoft YaHei UI", sans-serif', mono: 'Consolas, monospace' }
 const lightDiff = { success: '#11603a', diffAdded: '#e3f4ec', diffRemoved: '#fce7e5', diffInlineAdded: '#b8dfca', diffInlineRemoved: '#f4b9b4' }
 const darkDiff = { success: '#82deae', diffAdded: '#18392e', diffRemoved: '#46282a', diffInlineAdded: '#255745', diffInlineRemoved: '#733c40' }
+// File-name colors carry Git state and need sufficient contrast on each theme's panel.
+const gitFileLight = { modified: '#2157ad', added: '#ac2933', deleted: '#5e6771' }
+const gitFileDark = { modified: '#86bcff', added: '#ff9299', deleted: '#b1b9c3' }
 
 export const themes: Record<Preset, ThemeTokens> = {
   light: {
@@ -98,6 +101,8 @@ export function cssTokens(appearance: ActiveTheme | Appearance): Record<string, 
   const active = typeof appearance === 'string' ? resolveTheme(appearance, [], false) : appearance
   const { tokens, theme } = active
   const css = Object.fromEntries(Object.entries(tokens).map(([key, value]) => ['--' + key, value]))
+  const gitFile = active.dark ? gitFileDark : gitFileLight
+  for (const [state, color] of Object.entries(gitFile)) css['--git-file-' + state] = color
   css['--ui-scale'] = String(theme?.uiScale ?? 1)
   css['--control-height'] = theme?.density === 'comfortable' ? '34px' : theme?.density === 'normal' ? '30px' : '26px'
   css['--editor-font-size'] = (theme?.editor.fontSize ?? 14) + 'px'

@@ -182,3 +182,9 @@ Windows release 用隔离 Git 仓库复现连续写入忽略文件。修复前�
 顶栏把分支选择器、同步和 Git 菜单放在项目选择器右侧。变更面板保留切换实际 Git 仓库的下拉框，移除下方的分支、短提交号、上游和同步数摘要。仓库选择框和筛选框共用同宽的右侧操作列。
 
 标准 Windows release 在 1660×960 和 680×500（150% 界面缩放）下通过检查。两条输入框右边缘误差小于 1 px，项目、分支、同步、Git、搜索和设置的点击区域互不覆盖。隔离仓库验证同步与 Git 菜单可打开，从 Git 菜单打开历史，从已移动的分支选择器切换真实 Git 分支。刷新专项回归通过。完整 G3 连续同步尝试中，紧接上一步操作时命中旧快照保护，未完成整条额外回归。本轮只调整布局。 [宽窗口](../../runtime/artifacts/git-ux/toolbar-git/toolbar-wide.png) · [窄窗口](../../runtime/artifacts/git-ux/toolbar-git/toolbar-compact.png) · [运行日志](../../runtime/artifacts/git-toolbar-desktop.log)
+
+## 2026-12-07 变更文件状态配色复验
+
+工作区变更列表移除右侧状态图标和文字，修改文件名为蓝色、新增为红色、删除为灰色。文件路径保持原文字色，文件行的无障碍名称包含状态和暂存说明。专业模式仍按暂存与未暂存分组，保留原操作入口。
+
+Windows release 在浅色和深色主题下均核对实际 Git 变更、未跟踪文件、已暂存新增与工作树删除。一个文件同时具有已暂存修改和未暂存删除时，在普通清单标为删除，专业模式的两行分别显示各层状态。M2 的 Diff、暂存、提交、隔离远程推送及外部暂存复验均通过。 [浅色截图](../../runtime/artifacts/git-ux/file-status/file-status-light.png) · [深色截图](../../runtime/artifacts/git-ux/file-status/file-status-dark.png) · [运行日志](../../runtime/artifacts/git-file-status-desktop.log)

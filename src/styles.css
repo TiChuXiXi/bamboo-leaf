@@ -221,11 +221,9 @@ button { font: inherit; }
 .git-row { display: flex; align-items: center; gap: 4px; min-width: 0; padding-inline: 4px; }
 .git-file.n-button { flex: 1; min-width: 0; min-height: 34px; height: auto; justify-content: flex-start; padding: 4px 6px; }
 .git-file > .n-button__content { width: 100%; min-width: 0; }
-.git-file-path { display: grid; min-width: 0; text-align: start; gap: 2px; }
+.git-file-path { display: grid; flex: 1; min-width: 0; text-align: start; gap: 2px; }
 .git-file-path small { color: var(--muted); font-size: 0.9em; }
 .git-kind { flex: none; color: var(--muted); font-size: 11px; margin-left: auto; }
-.git-kind[data-group="index"], .git-kind[data-group="untracked"] { color: var(--success); }
-.git-kind[data-group="working"], .git-kind[data-group="conflict"] { color: var(--warning); }
 .tree-git-mark { color: var(--accent); }
 .tree-git-mark { padding-left: 5px; font-size: 10px; white-space: nowrap; }
 .git-mutations { border-top: 1px solid var(--border); border-bottom: 0; max-height: 53%; overflow: auto; }
@@ -1004,9 +1002,12 @@ button { font: inherit; }
 .git-panel .git-group h3 > button { flex: 1; }
 .git-panel .git-row { min-height: 26px; }
 .git-panel .git-row .git-file { height: 26px; }
-.git-panel .git-kind { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
-.git-panel .git-kind[data-status="新增"] { color: var(--success); }
-.git-panel .git-kind[data-status="冲突"], .git-panel .git-kind[data-status="删除"] { color: var(--warning); }
+/* Only tint the basename so long directory paths stay easy to scan. */
+.git-file:is([data-status="M"], [data-status="R"], [data-status="T"]) .git-file-path > span { color: var(--git-file-modified); }
+.git-file:is([data-status="A"], [data-status="C"]) .git-file-path > span { color: var(--git-file-added); }
+.git-file[data-status="D"] .git-file-path > span { color: var(--git-file-deleted); }
+.git-file[data-status="!"] .git-file-path > span { color: var(--muted); }
+.git-file[data-status="U"] .git-file-path > span { color: var(--warning); }
 .git-panel .git-row .git-file-path { white-space: nowrap; max-width: 100%; }
 .git-panel .git-mutations .git-refs { margin: 0; padding-block: 2px; }
 
