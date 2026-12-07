@@ -1,7 +1,7 @@
 <!-- Render real Git references, virtualized history graph and read-only version details. -->
 <script setup lang="ts">
 import BlLoading from './BlLoading.vue'
-import { Clock3, Copy, GitBranch, Search, SlidersHorizontal, UserRound, X } from '@lucide/vue'
+import { CircleCheck, Clock3, Copy, Folder, GitBranch, GitCommitHorizontal, Search, SlidersHorizontal, Tag, UserRound, X } from '@lucide/vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import { NIcon } from 'naive-ui'
 // Present native commit pages, bounded on-screen graph rows, and exact revision navigation.
@@ -11,7 +11,7 @@ import { filterTree, insertTreeLeaf, treeGroup } from './git-tree'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { cancelHistory, historyError, historyRead } from './git-history'
 import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, HistoryChange, HistoryReference, HistoryNavigation, RevisionDiff } from './git-history'
-import { createGraph, drawGraph, ROW_HEIGHT } from './history-graph'
+import { createGraph, DEFAULT_GRAPH_WIDTH, drawGraph, GRAPH_LANE_WIDTH, requiredGraphWidth, ROW_HEIGHT } from './history-graph'
 import type { GraphRow } from './history-graph'
 import { diagnostics } from './appearance-client'
 import type { Activity } from './appearance-client'
@@ -33,7 +33,10 @@ const fileFilter = ref('')
 const follow = ref(false)
 const filtersShown = defineModel<boolean>('filtersShown', { required: true })
 const refSearch = ref('')
+const refsPane = ref<HTMLElement>()
 const expandedRefs = ref<Array<string | number>>(['local', 'remote'])
+// Keep reference rows compact without changing tree density elsewhere in the workbench.
+const referenceTreeTheme = { nodeHeight: '20px', nodeWrapperPadding: '0', fontSize: '13px', lineHeight: '1.35' }
 const detailLayout = ref(0.53)
 const detailTree = ref(false)
 const selectedFile = shallowRef<HistoryChange>()
@@ -47,10 +50,11 @@ const right = ref<string | null>(null)
 const compareControls = ref(false)
 const mergeBase = ref(false)
 const list = ref<HTMLElement>()
+const columnHeaders = ref<HTMLElement>()
 const canvas = ref<HTMLCanvasElement>()
 const scroll = ref(0)
 const viewport = ref(220)
-const graphWidth = ref(92)
+const graphLimit = ref(DEFAULT_GRAPH_WIDTH)
 const pageStart = ref(0)
 const rowNumber = ref<number | null>(null)
 const nextPage = ref<number | null>(null)
@@ -92,7 +96,6 @@ const referenceTree = computed<TreeOption[]>(() => {
   }
   const remoteGroups = [...remotes].map(([name, group]) => treeGroup('remote/' + name, name, group.rows, group.count))
   return [
-    { key: 'HEAD', label: props.branch ? '当前 · ' + props.branch : '未处于分支', fullName: 'HEAD' },
     { key: 'all', label: '全部提交' },
     treeGroup('local', '本地分支', local, localCount),
     treeGroup('remote', '远程分支', remoteGroups, [...remotes.values()].reduce((sum, group) => sum + group.count, 0)),
@@ -138,6 +141,7 @@ function refNodeProps({ option }: { option: TreeOption }) {
   if (typeof key !== 'string' || typeof option.fullName !== 'string') return {}
   return {
     'aria-label': String(option.label) + ' · ' + option.fullName,
+    'aria-current': key === currentRef.value ? 'true' as const : undefined,
     onContextmenu: key.startsWith('refs/') ? (event: MouseEvent) => {
       event.preventDefault()
       emit('refMenu', key, event)
@@ -145,13 +149,22 @@ function refNodeProps({ option }: { option: TreeOption }) {
   }
 }
 
-/** Opens the selected ref's ancestor folders and makes the current branch visible in the tree. */
-function locateCurrent() {
+/** Expands the current branch's folder path so its marker is visible without changing the history scope. */
+function revealCurrentRef() {
+  const parts = props.branch?.split('/').slice(0, -1) ?? []
+  expandedRefs.value = [...new Set([...expandedRefs.value, 'local', ...parts.map((_, i) => 'local/' + parts.slice(0, i + 1).join('/'))])]
+}
+
+watch(() => props.branch, revealCurrentRef, { immediate: true })
+
+/** Clears branch search, scopes the log to the current ref, and scrolls its leaf into view when attached. */
+async function locateCurrent() {
   refSearch.value = ''
   excludedRef.value = undefined
   reference.value = currentRef.value
-  const parts = props.branch?.split('/').slice(0, -1) ?? []
-  expandedRefs.value = [...new Set([...expandedRefs.value, 'local', ...parts.map((_, i) => 'local/' + parts.slice(0, i + 1).join('/'))])]
+  revealCurrentRef()
+  await nextTick()
+  refsPane.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
 }
 
 /** Shows the commit timestamp in the user's local timezone, matching the date filters. */
@@ -164,11 +177,19 @@ function logTime(value: string) {
   return Number.isNaN(parsed.valueOf()) ? value : localDayAndTime.format(parsed)
 }
 
-/** Returns a compact tree label with the live-branch marker. Does not open an overlay. */
+/** Returns a compact text label for a tree option, with truncation for real refs. No side effects. */
 function renderReference({ option }: { option: TreeOption }) {
   const label = String(option.label)
-  const marker = option.key === currentRef.value && option.key !== 'HEAD' ? ' · 当前' : ''
-  return typeof option.fullName === 'string' ? h('span', { class: 'file-name' }, label + marker) : label
+  return typeof option.fullName === 'string' ? h('span', { class: 'file-name' }, label) : label
+}
+
+/** Returns a decorative icon for a tree option. The node itself exposes checkout state to assistive technology. */
+function renderReferenceIcon({ option }: { option: TreeOption }) {
+  let icon = Folder
+  if (option.key === currentRef.value) icon = CircleCheck
+  else if (option.key === 'all') icon = GitCommitHorizontal
+  else if (typeof option.fullName === 'string') icon = option.fullName.startsWith('refs/tags/') ? Tag : GitBranch
+  return h(icon, { class: 'history-ref-icon', size: 13, 'aria-hidden': 'true' })
 }
 
 /** Clears explicit query conditions while keeping the selected history scope. */
@@ -217,6 +238,10 @@ const sparse = computed(() => !!(writer.value || search.value || since.value || 
 const visibleStart = computed(() => Math.max(0, Math.floor(scroll.value / ROW_HEIGHT) - 3))
 const visibleEnd = computed(() => Math.ceil((scroll.value + viewport.value) / ROW_HEIGHT) + 3)
 const visible = computed(() => rows.value.slice(visibleStart.value, visibleEnd.value))
+const visibleGraph = computed(() => graphRows.value.slice(visibleStart.value, visibleEnd.value))
+// Size each subject independently, while the common canvas spans the widest visible row.
+const visibleGraphWidths = computed(() => visibleGraph.value.map(row => Math.min(requiredGraphWidth(row), graphLimit.value)))
+const canvasWidth = computed(() => Math.max(DEFAULT_GRAPH_WIDTH, ...visibleGraphWidths.value))
 const changes = computed(() => compared.value ?? detail.value?.changes)
 const paths = computed(() => {
   const files = changes.value?.files ?? []
@@ -462,8 +487,7 @@ function paintGraph() {
     palette = ['--accent', '--warning', '--text', '--success', '--muted']
       .map(token => style.getPropertyValue(token).trim()).filter(Boolean)
   }
-  drawGraph(canvas.value, graphRows.value.slice(visibleStart.value, visibleEnd.value),
-    graphWidth.value, visible.value.length * ROW_HEIGHT, palette)
+  drawGraph(canvas.value, visibleGraph.value, canvasWidth.value, visible.value.length * ROW_HEIGHT, palette)
 }
 
 /** Applies a file-history or Blame jump target, keeping the complete object ID selected. */
@@ -559,13 +583,17 @@ watch(() => props.repo, () => {
 watch(() => props.target?.nonce, applyTarget)
 watch(() => props.navigation?.nonce, applyNavigation)
 watch(() => props.paletteVersion, () => { palette = [] }, { flush: 'sync' })
-watch([canvas, visibleStart, visibleEnd, graphRows, graphWidth, viewport, () => props.paletteVersion], paintGraph, { flush: 'post' })
+watch([canvas, visibleGraph, canvasWidth, () => props.paletteVersion], paintGraph, { flush: 'post' })
 onMounted(async () => {
   await nextTick()
   observer = new ResizeObserver(() => {
     if (!list.value) return
     viewport.value = list.value.clientHeight
-    graphWidth.value = Math.max(65, Math.min(104, Math.floor(list.value.clientWidth * 0.20)))
+    // Leave room for the real fixed columns and a readable start to the subject in narrow windows.
+    const columns = columnHeaders.value?.querySelectorAll<HTMLElement>('.history-fixed-column') ?? []
+    const fixedWidth = Array.from(columns).reduce((width, cell) => width + cell.offsetWidth, 0)
+    const room = list.value.clientWidth - fixedWidth - 84
+    graphLimit.value = Math.max(DEFAULT_GRAPH_WIDTH, Math.floor(room / GRAPH_LANE_WIDTH) * GRAPH_LANE_WIDTH)
   })
   if (list.value) observer.observe(list.value)
   if (props.target) applyTarget()
@@ -647,25 +675,28 @@ onBeforeUnmount(() => {
         :key="pane.key" size="tiny" quaternary :aria-pressed="compactPane === pane.key" @click="compactPane = pane.key">{{ pane.label }}</NButton>
     </div>
     <div v-show="!activityVisible" class="history-content" :data-pane="compactPane">
-      <aside class="history-refs" aria-label="分支与标签">
+      <aside ref="refsPane" class="history-refs" aria-label="分支与标签">
         <div class="history-ref-header">
           <strong class="history-side-title file-name" :aria-description="repositoryRoot">{{ repo || '当前仓库' }}</strong>
-          <NButton size="tiny" quaternary aria-label="定位当前分支" @click="locateCurrent"><NIcon :component="GitBranch" /></NButton>
+          <NButton size="tiny" quaternary :aria-label="branch ? '定位当前分支' : '定位当前提交'" @click="locateCurrent"><NIcon :component="GitBranch" /></NButton>
         </div>
         <NInput v-model:value="refSearch" size="tiny" clearable placeholder="搜索分支或标签" aria-label="搜索分支或标签" />
-        <NTree v-model:expanded-keys="expandedRefs" block-line expand-on-click :data="referenceTree" :pattern="refSearch.trim()"
-          :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps" :render-label="renderReference" @update:selected-keys="selectReference" />
+        <NTree v-model:expanded-keys="expandedRefs" block-line expand-on-click :indent="14" :theme-overrides="referenceTreeTheme"
+          :data="referenceTree" :pattern="refSearch.trim()" :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps"
+          :render-label="renderReference" :render-prefix="renderReferenceIcon" @update:selected-keys="selectReference" />
       </aside>
-      <div class="history-list-region">
-        <div class="history-labels" :style="{ '--graph-width': graphWidth + 'px' }">
-          <span aria-label="提交时间，从新到旧">提交时间 ↓</span><span>拓扑</span><span>提交说明</span><span>作者</span><span>编号</span>
+      <div class="history-list-region" :style="{ '--graph-width': DEFAULT_GRAPH_WIDTH + 'px' }">
+        <div ref="columnHeaders" class="history-labels">
+          <span class="history-fixed-column" aria-label="提交时间，从新到旧">提交时间 ↓</span><span>拓扑</span><span>提交说明</span>
+          <span class="history-fixed-column">作者</span><span class="history-fixed-column">编号</span>
         </div>
         <div class="history-list-frame">
           <div ref="list" class="history-scroll" tabindex="0" aria-label="提交列表" @scroll="scrolled">
             <div v-if="rows.length" :style="{ height: rows.length * ROW_HEIGHT + 'px' }">
-              <div :style="{ transform: 'translateY(' + visibleStart * ROW_HEIGHT + 'px)', '--graph-width': graphWidth + 'px' }">
-                <div v-for="row in visible" :key="row.oid" role="button" tabindex="0" class="history-row"
-                  :data-commit="row.oid" :aria-pressed="row.oid === selected" :style="{ height: ROW_HEIGHT + 'px' }"
+              <div :style="{ transform: 'translateY(' + visibleStart * ROW_HEIGHT + 'px)' }">
+                <div v-for="(row, index) in visible" :key="row.oid" role="button" tabindex="0" class="history-row"
+                  :data-commit="row.oid" :aria-pressed="row.oid === selected"
+                  :style="{ height: ROW_HEIGHT + 'px', '--graph-width': (visibleGraphWidths[index] ?? DEFAULT_GRAPH_WIDTH) + 'px' }"
                   @click="selectRow(row)" @keydown.enter.self="selectRow(row)" @keydown.space.self.prevent="selectRow(row)"
                   @contextmenu.prevent="showCommitMenu($event, row)">
                   <time :datetime="row.date">{{ logTime(row.date) }}</time>
@@ -681,7 +712,7 @@ onBeforeUnmount(() => {
                 </div>
                 <!-- The graph and rows share a scroll layer, so they move together between paints. -->
                 <canvas ref="canvas" class="history-canvas"
-                  :style="{ width: graphWidth + 'px', height: visible.length * ROW_HEIGHT + 'px' }" aria-hidden="true" />
+                  :style="{ width: canvasWidth + 'px', height: visible.length * ROW_HEIGHT + 'px' }" aria-hidden="true" />
               </div>
             </div>
             <div v-else-if="loading" class="history-skeleton" role="status" aria-label="正在读取提交">

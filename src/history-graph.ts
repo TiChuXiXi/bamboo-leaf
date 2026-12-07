@@ -3,11 +3,18 @@ import type { GraphLinks } from './git-history'
 
 export const GRAPH_LANES = 32
 export const ROW_HEIGHT = 27
-const pitch = 12
+export const GRAPH_LANE_WIDTH = 12
+export const DEFAULT_GRAPH_WIDTH = 3 * GRAPH_LANE_WIDTH
 
 interface Lane { oid: string; color: number }
 interface Edge { from: number; to: number; color: number; mode: 'before' | 'after' | 'through' | 'boundary' }
 export interface GraphRow { lane: number; color: number; edges: Edge[] }
+
+/** Returns the pixel width occupied by this row's node and real edges, with three lanes reserved. */
+export function requiredGraphWidth(row: GraphRow): number {
+  const last = row.edges.reduce((lane, edge) => Math.max(lane, edge.from, edge.to), row.lane)
+  return Math.min(GRAPH_LANES, Math.max(3, last + 1)) * GRAPH_LANE_WIDTH
+}
 
 /** Creates an empty lane frontier. A fresh instance begins a new filter or scroll segment. */
 export function createGraph() {
@@ -64,14 +71,14 @@ export function drawGraph(
   context.setTransform(ratio, 0, 0, ratio, 0, 0)
   context.clearRect(0, 0, width, height)
   context.lineWidth = 1.5
-  const visible = Math.min(GRAPH_LANES, Math.max(1, Math.floor(width / pitch)))
+  const visible = Math.min(GRAPH_LANES, Math.max(1, Math.floor(width / GRAPH_LANE_WIDTH)))
   for (const [index, row] of rows.entries()) {
     const y = index * ROW_HEIGHT
     const center = y + ROW_HEIGHT / 2
     for (const edge of row.edges) {
       if (edge.from >= visible && edge.to >= visible) continue
-      const start = (edge.from + 0.5) * pitch
-      const end = (edge.to + 0.5) * pitch
+      const start = (edge.from + 0.5) * GRAPH_LANE_WIDTH
+      const end = (edge.to + 0.5) * GRAPH_LANE_WIDTH
       context.strokeStyle = palette[edge.color % palette.length] ?? palette[0]!
       context.setLineDash(edge.mode === 'boundary' ? [2, 2] : [])
       context.beginPath()
@@ -83,7 +90,7 @@ export function drawGraph(
     if (row.lane >= visible) continue
     context.fillStyle = palette[row.color % palette.length] ?? palette[0]!
     context.beginPath()
-    context.arc((row.lane + 0.5) * pitch, center, 3.8, 0, Math.PI * 2)
+    context.arc((row.lane + 0.5) * GRAPH_LANE_WIDTH, center, 3.8, 0, Math.PI * 2)
     context.fill()
   }
 }

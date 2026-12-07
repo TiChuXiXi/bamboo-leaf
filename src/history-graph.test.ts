@@ -1,6 +1,6 @@
 // Protect the graph frontier and filtered parent boundaries across loaded pages.
 import { describe, expect, it } from 'vitest'
-import { createGraph } from './history-graph'
+import { createGraph, DEFAULT_GRAPH_WIDTH, GRAPH_LANE_WIDTH, requiredGraphWidth } from './history-graph'
 import type { GraphLinks } from './git-history'
 
 /** Builds a row's expected visual links from the exact fixture IDs. */
@@ -9,6 +9,22 @@ function links(following: string[] = [], omittedParent = false): GraphLinks {
 }
 
 describe('Git history graph', () => {
+  it('reserves three lanes and grows only while the node or an edge occupies a farther lane', () => {
+    const graph = createGraph()
+    const linear = graph.append('linear', links(['merge']))
+    const merge = graph.append('merge', links(['one', 'two', 'three', 'four']))
+    const first = graph.append('one', links())
+    const fourth = graph.append('four', links())
+    const second = graph.append('two', links())
+
+    expect(requiredGraphWidth(linear)).toBe(DEFAULT_GRAPH_WIDTH)
+    expect(requiredGraphWidth(merge)).toBe(DEFAULT_GRAPH_WIDTH + GRAPH_LANE_WIDTH)
+    expect(first.lane).toBe(0)
+    expect(requiredGraphWidth(first)).toBe(DEFAULT_GRAPH_WIDTH + GRAPH_LANE_WIDTH)
+    expect(requiredGraphWidth(fourth)).toBe(DEFAULT_GRAPH_WIDTH + GRAPH_LANE_WIDTH)
+    expect(requiredGraphWidth(second)).toBe(DEFAULT_GRAPH_WIDTH)
+  })
+
   it('continues all octopus parents across pages and joins their common parent', () => {
     const graph = createGraph()
     const merge = graph.append('merge', links(['one', 'two', 'three']))

@@ -188,3 +188,9 @@ Windows release 用隔离 Git 仓库复现连续写入忽略文件。修复前�
 工作区变更列表移除右侧状态图标和文字，修改文件名为蓝色、新增为红色、删除为灰色。文件路径保持原文字色，文件行的无障碍名称包含状态和暂存说明。专业模式仍按暂存与未暂存分组，保留原操作入口。
 
 Windows release 在浅色和深色主题下均核对实际 Git 变更、未跟踪文件、已暂存新增与工作树删除。一个文件同时具有已暂存修改和未暂存删除时，在普通清单标为删除，专业模式的两行分别显示各层状态。M2 的 Diff、暂存、提交、隔离远程推送及外部暂存复验均通过。 [浅色截图](../../runtime/artifacts/git-ux/file-status/file-status-light.png) · [深色截图](../../runtime/artifacts/git-ux/file-status/file-status-dark.png) · [运行日志](../../runtime/artifacts/git-file-status-desktop.log)
+
+## 2026-12-07 紧凑分支树与三轨道提交布局复验
+
+版本历史左侧分支树行高 20 px，缩进 14 px。移除顶部独立的当前分支文字，实际检出的分支在原树节点显示勾选图标和主题强调色。默认展开当前分支的上级目录，保留搜索、按分支筛选和定位。游离 HEAD 仍可用定位按钮和历史引用选项查看。
+
+拓扑画布与提交行共用滚动层。提交说明至少预留三轨道（36 px），按每行实际节点和边的最远轨道扩展。窗口空间不足时保留说明和固定列，沿用绘图轨道上限。真实五父合并夹具中，仅实际超出三轨道的行让位，五轨道行测得 60 px，编号列对齐。8 项前端测试和 G1 作者、日期、文件路径及提交搜索组合回归通过。 [实测截图](../../runtime/artifacts/git-ux/compact-history/three-and-five-lanes.png) · [Git 对照](../../runtime/artifacts/git-ux/compact-history/git-cli.txt) · [运行日志](../../runtime/artifacts/git-compact-history-desktop.log)

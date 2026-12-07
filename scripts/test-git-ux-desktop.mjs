@@ -169,7 +169,7 @@ async function verifyQuietHover(page, selector) {
 /** Exercises the history tree, branch selector and remote table using the real fixture data. */
 async function verifyGitHoverSurfaces(page) {
   await verifyQuietHover(page, '.history-refs .n-tree-node-content__text > .file-name')
-  assert.equal(await page.evaluate(`!!document.querySelector('.history-refs [aria-label$=" · HEAD"]')`), true)
+  assert.equal(await page.evaluate(`!!document.querySelector('.history-refs [aria-current="true"]')`), true)
   await capture(page, 'history-head-hover')
   await verifyQuietHover(page, '.history-ref-header .history-side-title')
   await select(page, 'button[aria-label="筛选"]')
@@ -1053,6 +1053,80 @@ async function verifyFileStatus(page) {
   console.log(JSON.stringify({ themes: ['light', 'dark'], paths: expected.map(([path]) => path), split: split.map(row => row.status) }))
 }
 
+/** Adds a real five-parent merge with a preceding linear row on a nested current branch. */
+async function addWideHistory(data) {
+  const { local } = data
+  const tip = await git(local, 'rev-parse', 'HEAD')
+  const current = 'work/nested/current'
+  await git(local, 'switch', '-c', current)
+  await writeFile(join(local, 'main-lane.txt'), 'current branch\n')
+  await git(local, 'add', '--', 'main-lane.txt')
+  await gitAt(local, '2026-12-06T08:00:00+08:00', 'commit', '-qm', 'Current branch before merge')
+  const parents = []
+  for (let index = 1; index <= 4; index++) {
+    const name = 'layout/lane-' + index
+    await git(local, 'switch', '-c', name, tip)
+    await writeFile(join(local, 'lane-' + index + '.txt'), 'independent branch\n')
+    await git(local, 'add', '--', 'lane-' + index + '.txt')
+    await gitAt(local, '2026-12-06T09:0' + index + ':00+08:00', 'commit', '-qm', 'Independent lane ' + index)
+    parents.push(name)
+  }
+  await git(local, 'switch', current)
+  await gitAt(local, '2026-12-06T10:00:00+08:00', 'merge', '-q', '--no-ff', '-m', 'Merge four side branches', ...parents)
+  const merge = await git(local, 'rev-parse', 'HEAD')
+  assert.equal((await git(local, 'show', '-s', '--format=%P', merge)).split(' ').length, 5)
+  await writeFile(join(local, 'main-lane.txt'), 'after the wide merge\n')
+  await gitAt(local, '2026-12-06T11:00:00+08:00', 'commit', '-qm', 'Linear newest row', '--', 'main-lane.txt')
+  return { current, merge, head: await git(local, 'rev-parse', 'HEAD') }
+}
+
+/** Checks the live reference marker and the measured subject spacing without changing Git from the UI. */
+async function verifyCompactHistory(page, data, expected) {
+  const current = await until('nested current branch is visible', () => page.evaluate(`(() => {
+    const tree = document.querySelector('.history-refs')
+    const item = tree.querySelector('[aria-current="true"]')
+    if (!item) return false
+    const name = item.querySelector('.file-name')
+    const ordinary = tree.querySelector('[aria-label="main · refs/heads/main"] .file-name')
+    return {
+      name: name.textContent, label: item.getAttribute('aria-label'),
+      rowHeight: item.closest('.n-tree-node-wrapper').getBoundingClientRect().height,
+      icon: item.querySelector('.history-ref-icon')?.getAttribute('class'),
+      color: getComputedStyle(name).color, ordinaryColor: getComputedStyle(ordinary).color,
+      hasDuplicate: !!tree.querySelector('[aria-label$=" · HEAD"]'),
+    }
+  })()`))
+  assert.equal(current.hasDuplicate, false)
+  assert.equal(current.name, 'current')
+  assert.ok(current.label.endsWith('refs/heads/' + expected.current))
+  assert.ok(current.icon.includes('circle-check'))
+  assert.notEqual(current.color, current.ordinaryColor)
+  assert.ok(current.rowHeight <= 22, 'branch row height: ' + current.rowHeight)
+
+  const layout = await page.evaluate(`[...document.querySelectorAll('.history-row')].map(row => {
+    const time = row.querySelector('time').getBoundingClientRect()
+    const subject = row.querySelector('.history-subject').getBoundingClientRect()
+    return { oid: row.dataset.commit, gap: subject.left - time.right, hash: row.querySelector('.history-hash').getBoundingClientRect().left }
+  })`)
+  assert.equal(layout.find(row => row.oid === expected.head)?.gap, 36)
+  assert.equal(layout.find(row => row.oid === expected.merge)?.gap, 60)
+  assert.ok(layout.every(row => row.gap >= 36 && row.hash === layout[0].hash))
+  await capture(page, 'three-and-five-lanes')
+
+  await input(page, 'input[placeholder="搜索分支或标签"]', 'feature/editor')
+  await click(page, 'editor', '.history-refs .n-tree-node-content__text')
+  await until('search can still filter by branch', async () => (await visibleCommits(page)).length === 2)
+  assert.equal(await git(data.local, 'branch', '--show-current'), expected.current)
+  await select(page, 'button[aria-label="定位当前分支"]')
+  await until('current branch can still scope the log', async () => (await visibleCommits(page)).includes(expected.head))
+  await verifyQuietHover(page, '.history-refs [aria-current="true"] .file-name')
+  await git(data.local, 'switch', '--detach', 'HEAD')
+  await select(page, 'button[aria-label="定位当前提交"]')
+  await until('detached HEAD can still scope the log', () => page.evaluate(`!document.querySelector('.history-refs [aria-current="true"]')
+    && document.querySelector('.history-query [aria-label="历史引用"]').innerText.includes('当前 HEAD')`))
+  console.log(JSON.stringify({ compactRowHeight: current.rowHeight, graphWidths: [36, 60], currentBranch: expected.current, detachedHead: true }))
+}
+
 /** Starts and closes only the temporary desktop session and records phase-specific evidence. */
 async function main() {
   await mkdir(output, { recursive: true })
@@ -1065,6 +1139,7 @@ async function main() {
     await writeFile(join(data.local, 'src', 'new-file.txt'), 'new source\n')
     await git(data.local, 'add', '--', 'src/new-file.txt')
   }
+  const wideHistory = phase === 'compact-history' ? await addWideHistory(data) : undefined
   const round = await launch(data.local, 'git-ux-' + phase, { profile: data.profile })
   const { page } = round
   await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1, mobile: false })
@@ -1096,6 +1171,11 @@ async function main() {
   }
   await click(page, 'notes.txt', '.n-tree-node-content__text')
   await historyBaseline(page, data)
+  if (wideHistory) {
+    await verifyCompactHistory(page, data, wideHistory)
+    await close(round)
+    return
+  }
   if (phase === 'hover') await verifyGitHoverSurfaces(page)
   if (phase === 'g0') await baseline(page)
   else if (fullDiffFixture) await verifyUnfoldedDiff(page, data)
