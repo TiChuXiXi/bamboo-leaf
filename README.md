@@ -2,17 +2,17 @@
 
 **Windows 上的本地代码与 Git 工作台。** 在一个窗口查看项目、核对代码改动、提交文件和同步分支。普通目录也可以打开，用于编辑和搜索文件。
 
-[下载 Windows x64 安装包](https://github.com/TiChuXiXi/bamboo-leaf/releases/download/v0.2.4/BambooLeaf-0.2.4-x64-setup.exe) · [发布记录](https://github.com/TiChuXiXi/bamboo-leaf/releases) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)
+[下载 Windows x64 安装包](https://github.com/TiChuXiXi/bamboo-leaf/releases/download/v0.2.5/BambooLeaf-0.2.5-x64-setup.exe) · [发布记录](https://github.com/TiChuXiXi/bamboo-leaf/releases) · [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)
 
 ## 下载安装
 
-当前发布为 **v0.2.4 预发行版**，支持 **Windows 10 和 Windows 11 x64**。
+当前发布为 **v0.2.5 预发行版**，支持 **Windows 10 和 Windows 11 x64**。
 
 1. 下载并运行安装包。安装程序会检查 WebView2，缺少时尝试联网下载安装。安装包已包含项目搜索所需的 ripgrep。
 2. 启动 BambooLeaf，选择「打开文件夹」，打开项目目录或 Git 仓库。
 3. 如需使用 Git 功能，请安装 Git for Windows，将 Git 加入 PATH，再重新打开 BambooLeaf。远程同步沿用系统 Git 的配置和认证。
 
-安装包校验值、版本变更和已知限制见 [v0.2.4 发布说明](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.4)。离线安装和升级说明见 [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)。
+安装包校验值、版本变更和已知限制见 [v0.2.5 发布说明](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.5)。离线安装和升级说明见 [Windows 用户指南](docs/WINDOWS_USER_GUIDE.md)。
 
 ## 主要功能
 

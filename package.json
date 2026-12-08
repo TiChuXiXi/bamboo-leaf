@@ -1,6 +1,6 @@
 {
   "name": "bambooleaf",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "Windows desktop workspace for reading code and reviewing Git repositories.",
   "type": "module",

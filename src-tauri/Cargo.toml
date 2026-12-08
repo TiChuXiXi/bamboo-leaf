@@ -1,7 +1,7 @@
 # Define the Windows desktop application and its local integration dependencies.
 [package]
 name = "bambooleaf"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2024"
 description = "Local Windows code and Git workspace"
 

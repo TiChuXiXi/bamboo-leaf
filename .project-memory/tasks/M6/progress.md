@@ -117,3 +117,11 @@ Windows release 复测设置实时预览、取色器和文件树的拖动，均�
 ## 2026-12-08 Windows 10 单层顶栏
 
 欢迎窗口与项目窗口在 Windows 10 关闭原生标题栏，仅使用工作台顶栏。Windows 11 的集成顶栏已通过正常 Release 复验。Windows 10 分支在 Win11 26300 上强制启用验证，创建和还原后的窗口均无系统标题栏样式。Windows 10 实机验证待补。[验收记录](../../../docs/acceptance/UI_REDESIGN.md#2026-12-08-windows-10-单层顶栏)
+
+## 2026-12-08 0.2.5 预发行
+
+0.2.5 汇入版本历史的分支与标签筛选、提交图排布、箭头跳转及双向分页修复，以及 Windows 10 顶栏重复修复。延续 Windows 10/11 x64 NSIS 和原安装登记。 [版本历史复验](../../../docs/acceptance/GIT_UX.md#2026-12-08-箭头跳转后的双向分页)
+
+类型检查、6 项前端测试、17 项 Rust 测试与 NSIS 包完整性检查通过。包内 BambooLeaf 版本为 0.2.5，内置 ripgrep 15.2.0。使用从安装包解出的程序，通过 20,050 条真实 Git 提交的分页、箭头及向上滚动桌面回归。已有 0.2.4 安装的本机保护阻止安装夹具覆盖，0.2.5 实际安装、原位升级、卸载及 Windows 10 实机验证待补。安装包未签名。
+
+安装包 SHA-256 为 `DBACF8A9722B3C39D7EBEB9015D897FFC900D730B5D8B22A8B778E5EEE511772`。 [GitHub 预发行](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.5)

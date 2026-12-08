@@ -2,7 +2,7 @@
 # Keep the product and binary names for Windows packaging.
 productName = "BambooLeaf"
 mainBinaryName = "BambooLeaf"
-version = "0.2.4"
+version = "0.2.5"
 identifier = "local.codeworkspace.desktop"
 
 [build]
