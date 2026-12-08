@@ -206,6 +206,8 @@ fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<boo
     let _ = settings::remember(app, display_path(&root), false);
     match WebviewWindowBuilder::new(app, &project_label, WebviewUrl::App("index.html".into()))
         .title(title)
+        // Match the launcher before creating this HWND to avoid a second caption.
+        .decorations(crate::window_frame::uses_native_caption())
         .visible(false)
         .inner_size(1120.0, 740.0)
         .min_inner_size(650.0, 480.0)

@@ -12,6 +12,8 @@ const idleSample = process.argv.includes('--idle')
 const selectionOnly = process.argv.includes('--selection')
 const gutterOnly = process.argv.includes('--gutter')
 const settingsOnly = process.argv.includes('--settings')
+const clientCaption = process.argv.includes('--caption-client')
+const captionOnly = clientCaption || process.argv.includes('--caption')
 const output = process.argv.find((value, index) => index > 1 && !value.startsWith('--'))
 if (!output) throw Error('Provide an output directory for screenshots and measurements.')
 await mkdir(output, { recursive: true })
@@ -929,6 +931,57 @@ async function verifySettingsLifecycle(initial, root, profile) {
   console.log('PASS welcome branding, settings layout, live draft, close and exit decisions, save conflict, and crash recovery')
 }
 
+/**
+ * Inspects the supplied fixture window's native caption and verifies its toolbar actions.
+ * Saves an HWND screenshot and waits until the fixture closes through its toolbar button.
+ */
+async function verifyCaption(round, name) {
+  const { page, app } = round
+  const points = await until('three workbench caption buttons', () => page.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.caption-controls button')]
+    if (buttons.length !== 3) return false
+    return buttons.map(button => {
+      const rect = button.getBoundingClientRect()
+      return { x: Math.round((rect.left + rect.width / 2) * devicePixelRatio),
+        y: Math.round((rect.top + rect.height / 2) * devicePixelRatio) }
+    })
+  })()`))
+  const frame = JSON.parse(await native('frame', ['-AppId', String(app.pid),
+    '-Screenshot', resolve(output, name + '.png'), '-ClientPoints', points.map(point => [point.x, point.y].join(',')).join(';')]))
+  assert.equal(await invoke(page, 'workbench_frame'), true)
+  assert.equal(frame.HasCaption, !clientCaption)
+  assert.ok(frame.ClientTop <= Math.ceil(frame.Dpi / 8), JSON.stringify(frame))
+  if (clientCaption) assert.deepEqual(frame.ClientHits, [1, 1, 1], JSON.stringify(frame))
+  else assert.deepEqual([frame.Minimize, frame.Maximize, frame.Close], [8, 9, 20], JSON.stringify(frame))
+
+  /** Activates the labeled caption button. The client caption receives pointer events at its current center. */
+  const pressCaption = async label => {
+    const selector = '.caption-controls [aria-label="' + label + '"]'
+    if (!clientCaption) return clickSelector(page, selector)
+    const { x, y } = await page.evaluate(`(() => {
+      const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })()`)
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y })
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x, y })
+  }
+  const restoredWidth = await page.evaluate('innerWidth')
+  await pressCaption('最大化或还原窗口')
+  await until('maximized from the toolbar', () => page.evaluate('innerWidth > ' + restoredWidth))
+  await pressCaption('最大化或还原窗口')
+  await until('restored from the toolbar', () => page.evaluate('Math.abs(innerWidth - ' + restoredWidth + ') <= 2'))
+  if (clientCaption) {
+    const restored = JSON.parse(await native('frame', ['-AppId', String(app.pid)]))
+    assert.equal(restored.HasCaption, false, 'restoring must not recreate the stock caption')
+  }
+  await pressCaption('关闭窗口')
+  await until('closed from the toolbar', () => app.exitCode !== null, 12000)
+  assert.equal(app.exitCode, 0)
+  page.close()
+  tracked.delete(app)
+  console.log(JSON.stringify({ window: name, frame }))
+}
+
 /** Runs the requested desktop workflow and closes only its isolated test window. */
 async function main() {
   const { root, profile, parents } = await fixture()
@@ -936,6 +989,13 @@ async function main() {
   const round = await launch(root, 'ui', { profile })
   const { page } = round
   await waitText(page, 'Long.md')
+  if (captionOnly) {
+    await verifyCaption(round, 'project-caption')
+    const welcome = await launch(null, 'ui-caption-welcome', { profile })
+    await waitText(welcome.page, '最近项目')
+    await verifyCaption(welcome, 'welcome-caption')
+    return
+  }
   if (settingsOnly) { await verifySettingsLifecycle(round, root, profile); return }
   if (selectionOnly) {
     await verifyTextSelection(page)
@@ -964,8 +1024,10 @@ async function main() {
   const measurements = { frame, webview: await page.send('Browser.getVersion') }
   if (verify) {
     assert.equal(await invoke(page, 'workbench_frame'), true)
-    assert.ok(frame.ClientTop <= 4, JSON.stringify(frame))
-    assert.deepEqual([frame.Minimize, frame.Maximize, frame.Close, frame.TopBorder], [8, 9, 20, 12])
+    assert.ok(frame.ClientTop <= Math.ceil(frame.Dpi / 8), JSON.stringify(frame))
+    if (frame.HasCaption) {
+      assert.deepEqual([frame.Minimize, frame.Maximize, frame.Close, frame.TopBorder], [8, 9, 20, 12])
+    }
   }
   for (const [width, height] of [[1920, 1032], [1122, 692], [880, 786], [650, 480]]) {
     await viewport(page, width, height)

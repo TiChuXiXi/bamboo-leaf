@@ -1,22 +1,25 @@
-// Put the workbench toolbar into the Win32 frame while keeping DWM caption buttons.
-use std::{ffi::c_void, mem::size_of, ptr::null_mut};
+// Show one workbench caption on Windows, using native DWM hit testing where supported.
+use std::{ffi::c_void, mem::size_of, ptr::null_mut, sync::OnceLock};
 use tauri::WebviewWindow;
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Dwm::{
         DWMWA_CAPTION_BUTTON_BOUNDS, DwmDefWindowProc, DwmExtendFrameIntoClientArea,
         DwmGetWindowAttribute,
     },
+    System::SystemInformation::OSVERSIONINFOW,
     UI::{
         Controls::MARGINS,
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetPropW, GetWindowRect, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
-            HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, RemovePropW, SM_CXPADDEDBORDER,
-            SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetPropW, SetWindowPos, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_NCCALCSIZE,
-            WM_NCDESTROY, WM_NCHITTEST, WVR_REDRAW,
+            GWL_STYLE, GetPropW, GetWindowLongW, GetWindowRect, HTCLIENT, HTCLOSE, HTMAXBUTTON,
+            HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, RemovePropW,
+            SM_CXPADDEDBORDER, SM_CYSIZEFRAME, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetPropW, SetWindowLongW, SetWindowPos,
+            WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+            WM_STYLECHANGING, WS_CAPTION, WVR_REDRAW,
         },
     },
 };
@@ -25,38 +28,76 @@ const FRAME_ID: usize = 1;
 // The property is visible to the window-scoped query even when invoked off the UI thread.
 const FRAME_PROPERTY: &[u16] = &[66, 76, 70, 114, 97, 109, 101, 0];
 
-/// Installs the frame on the thread that owns this window. Native decorations remain usable if
-/// composition or subclass installation fails. The function only affects this window.
+/// Returns whether to keep Win32 decoration styles for the integrated DWM caption.
+/// Reads and caches the host build for the lifetime of this process.
+pub(crate) fn uses_native_caption() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut version = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..OSVERSIONINFOW::default()
+        };
+        // SAFETY: The structure is initialized with its ABI size and is writable for the call.
+        let status = unsafe { RtlGetVersion(&mut version) };
+        // Windows 10 and 11 both report 10.0. The first Windows 11 build is 22000.
+        status >= 0 && version.dwBuildNumber >= 22_000
+    })
+}
+
+/// Installs the appropriate frame on the supplied window's owning thread. Returns nothing.
+/// The window is still hidden, so recalculating its frame cannot flash a stock caption.
 pub(crate) fn install(window: &WebviewWindow) {
     let Ok(handle) = window.hwnd() else { return };
     let hwnd = handle.0;
-    // SAFETY: Tauri owns this HWND. The caller runs on the window's UI thread and the
-    // subclass is removed on final destruction. The property is only a Boolean sentinel.
+    let native_caption = uses_native_caption();
+    // SAFETY: Tauri owns this HWND. The caller is on its UI thread and the subclass is
+    // removed on destruction. The reference data and property are Boolean sentinels.
     unsafe {
-        if GetPropW(hwnd, FRAME_PROPERTY.as_ptr()).is_null()
-            && SetWindowSubclass(hwnd, Some(frame), FRAME_ID, 0) != 0
+        if !GetPropW(hwnd, FRAME_PROPERTY.as_ptr()).is_null()
+            || SetWindowSubclass(hwnd, Some(frame), FRAME_ID, usize::from(native_caption)) == 0
         {
-            if extend(hwnd) && SetPropW(hwnd, FRAME_PROPERTY.as_ptr(), 1usize as *mut c_void) != 0 {
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-            } else {
-                RemoveWindowSubclass(hwnd, Some(frame), FRAME_ID);
-                DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
-            }
+            return;
+        }
+        if !native_caption {
+            // Tao keeps WS_CAPTION in the top-level HWND style even when decorations are off.
+            // Remove it explicitly so DWM cannot draw another set of caption buttons.
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_CAPTION) as i32);
+            recalculate(hwnd);
+        } else if extend(hwnd)
+            && SetPropW(hwnd, FRAME_PROPERTY.as_ptr(), 1usize as *mut c_void) != 0
+        {
+            recalculate(hwnd);
+        } else {
+            RemoveWindowSubclass(hwnd, Some(frame), FRAME_ID);
+            DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
         }
     }
 }
 
-/// Reports whether the current window uses the integrated frame. Reads one HWND property.
+/// Recalculates the live HWND's frame without moving, resizing or activating it. Returns nothing.
+unsafe fn recalculate(hwnd: HWND) {
+    // SAFETY: The caller owns the window thread and the HWND remains live through the call.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+/// Reports whether the supplied window should show the workbench's own caption controls.
+/// Reads its decoration state or native frame property without changing the window.
 #[tauri::command]
 pub fn workbench_frame(window: WebviewWindow) -> bool {
+    if !uses_native_caption() {
+        return window.is_decorated().is_ok_and(|decorated| !decorated);
+    }
     window.hwnd().is_ok_and(|handle| {
         // SAFETY: The handle is provided by Tauri and the property is a null-terminated key.
         unsafe { !GetPropW(handle.0, FRAME_PROPERTY.as_ptr()).is_null() }
@@ -76,24 +117,33 @@ unsafe fn extend(hwnd: HWND) -> bool {
     }
 }
 
-/// Preserves the OS frame, resize borders and message routing while reclaiming the stock caption
-/// height for WebView content. All message pointers are borrowed only for the current dispatch.
+/// Routes the supplied HWND message through the subclass chain and returns its Win32 result.
+/// Client captions suppress the stock style, and integrated captions retain their DWM hit tests.
 unsafe extern "system" fn frame(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    _: usize,
+    native_caption: usize,
 ) -> LRESULT {
-    // SAFETY: Windows specifies the lparam shape for WM_NCCALCSIZE. Other messages are either
-    // handled by DWM or forwarded intact to the Tauri window procedure.
+    // SAFETY: Windows defines the pointers for the handled messages. Their storage belongs
+    // to the current dispatch and does not escape this procedure.
     unsafe {
         if message == WM_NCDESTROY {
             RemovePropW(hwnd, FRAME_PROPERTY.as_ptr());
             RemoveWindowSubclass(hwnd, Some(frame), id);
             return DefSubclassProc(hwnd, message, wparam, lparam);
         }
+        if native_caption == 0 {
+            let result = DefSubclassProc(hwnd, message, wparam, lparam);
+            if message == WM_STYLECHANGING && wparam as i32 == GWL_STYLE && lparam != 0 {
+                // Showing, maximizing or restoring the window can make Tao reapply its styles.
+                (*(lparam as *mut STYLESTRUCT)).styleNew &= !WS_CAPTION;
+            }
+            return result;
+        }
+
         let mut result = 0;
         let dwm_handled = DwmDefWindowProc(hwnd, message, wparam, lparam, &mut result) != 0;
         if dwm_handled && (message != WM_NCHITTEST || result != HTCLIENT as LRESULT) {

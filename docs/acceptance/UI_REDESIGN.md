@@ -179,3 +179,11 @@ Windows WebView2 隔离配置中通过设置专项，覆盖 650×480 布局、�
 首次构建在更新标准入口时因在用窗口锁定返回 Windows 错误 5。构建目录内的 Release 链接产物先通过专项。经用户许可正常关闭在用窗口后，`scripts/project.ps1 build` 成功更新 `runtime/cargo-target/release/BambooLeaf.exe`，从该路径复测通过。完整 UI 工作流在旧版及本轮都于设置步骤前中断。带 `--workflow` 的运行报 `Unterminated template`，单独 `--verify` 的运行等待并排 Diff 超时。
 
 [验证记录](../../runtime/artifacts/UI/settings-lifecycle/verification.log) · [窄窗设置](../../runtime/artifacts/UI/settings-lifecycle/settings-narrow.png) · [最小化提示点](../../runtime/artifacts/UI/settings-lifecycle/settings-minimized-dirty.png) · [退出确认](../../runtime/artifacts/UI/settings-lifecycle/settings-exit-confirmation.png) · [欢迎页](../../runtime/artifacts/UI/settings-lifecycle/welcome-hummingbird.png)
+
+## 2026-12-08 Windows 10 单层顶栏
+
+Windows 10 的欢迎窗口和项目窗口在显示前关闭原生装饰并移除 `WS_CAPTION`，窗口样式更新时继续过滤该标记。现有工作台按钮接收点击。Windows 11 延续集成窗口框架。
+
+在 Windows 11 26300、96 DPI 下强制启用 Windows 10 分支进行桌面验证。欢迎窗口与项目窗口的客户区均距外框顶部 1 px，三个窗口按钮中心的 Win32 命中值均为 `HTCLIENT`。通过指针点击验证最大化、还原和关闭，并确认还原后系统标题栏样式仍不存在。恢复按系统版本选择后，`scripts/project.ps1 check` 与标准 Release 构建通过，Windows 11 的三枚原生按钮命中值为 8、9、20，设置退出专项通过。Windows 10 实机与不同 DPI 尚待验证。
+
+[兼容分支项目窗口](../../runtime/artifacts/UI/caption-client/project-caption.png) · [兼容分支欢迎窗口](../../runtime/artifacts/UI/caption-client/welcome-caption.png) · [Windows 11 复验](../../runtime/artifacts/UI/caption-native/project-caption.png)

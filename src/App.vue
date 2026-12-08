@@ -1588,7 +1588,7 @@ onMounted(async () => {
   window.addEventListener('keydown', keyboard)
   window.addEventListener('focus', focusedWindow)
   window.addEventListener('resize', updateViewport)
-  // The OS frame may remain in use if composition is unavailable on this desktop.
+  // Show the workbench controls for either the client-only or integrated native caption.
   void invoke<boolean>('workbench_frame').then(value => { integratedFrame.value = value }).catch(() => {})
   scheme.addEventListener('change', systemThemeChanged)
   try {
@@ -1675,7 +1675,7 @@ onBeforeUnmount(() => {
             <span v-if="!ws.snapshot && settingsPending" class="settings-pending-dot" aria-hidden="true" />
           </NButton>
         </div>
-        <!-- Glyphs are part of the toolbar surface. Windows still handles the caption hit tests and actions. -->
+        <!-- Win10 routes clicks to these controls. Win11 can handle their screen region through DWM. -->
         <div v-if="integratedFrame" class="caption-controls" role="group" aria-label="窗口控制">
           <NButton quaternary aria-label="最小化窗口" @click="captionAction('minimize')"><NIcon :component="Minus" /></NButton>
           <NButton quaternary aria-label="最大化或还原窗口" @click="captionAction('maximize')"><NIcon :component="Square" /></NButton>

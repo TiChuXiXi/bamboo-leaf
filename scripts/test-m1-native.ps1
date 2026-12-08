@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('fixture','close','sample','frame')][string]$Mode,
     [int]$AppId,
     [string]$Screenshot,
+    [string]$ClientPoints,
     [ValidateRange(0, 24)][int]$ResizeSteps = 0
 )
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,8 @@ public static class BambooLeafFrameProbe {
     public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLongW(IntPtr hwnd, int index);
     [DllImport("user32.dll")]
     public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
     [DllImport("user32.dll")]
@@ -96,9 +99,20 @@ public static class BambooLeafFrameProbe {
                 Start-Sleep -Milliseconds 12
             }
         }
-        if (![BambooLeafFrameProbe]::ClientToScreen($hwnd, [ref]$client) -or
-            [BambooLeafFrameProbe]::DwmGetWindowAttribute($hwnd, 5, [ref]$buttons, 16) -ne 0) {
+        if (![BambooLeafFrameProbe]::ClientToScreen($hwnd, [ref]$client)) {
+            throw 'Unable to locate the fixture client area.'
+        }
+        # GWL_STYLE and WS_CAPTION identify whether the HWND still owns a system title bar.
+        $hasCaption = ([BambooLeafFrameProbe]::GetWindowLongW($hwnd, -16) -band 0x00c00000) -eq 0x00c00000
+        if ($hasCaption -and [BambooLeafFrameProbe]::DwmGetWindowAttribute($hwnd, 5, [ref]$buttons, 16) -ne 0) {
             throw 'Unable to read DWM test window geometry.'
+        }
+        $clientHits = if ($ClientPoints) {
+            # The runner supplies physical client coordinates as comma-separated pairs.
+            foreach ($point in $ClientPoints.Split(';')) {
+                $coordinates = $point.Split(',')
+                [BambooLeafFrameProbe]::Hit($hwnd, $client.x + [int]$coordinates[0], $client.y + [int]$coordinates[1])
+            }
         }
         $buttonY = $bounds.top + [int](($buttons.top + $buttons.bottom) / 2)
         $buttonWidth = ($buttons.right - $buttons.left) / 3
@@ -124,11 +138,13 @@ public static class BambooLeafFrameProbe {
             ButtonBounds = @($buttons.left, $buttons.top, $buttons.right, $buttons.bottom)
             Dpi = [BambooLeafFrameProbe]::GetDpiForWindow($hwnd)
             ClientTop = $client.y - $bounds.top
+            HasCaption = $hasCaption
+            ClientHits = @($clientHits)
             InitialWidth = $initialWidth
             ResizeWidths = $resizeWidths
-            Minimize = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](0.5 * $buttonWidth), $buttonY)
-            Maximize = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](1.5 * $buttonWidth), $buttonY)
-            Close = [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](2.5 * $buttonWidth), $buttonY)
+            Minimize = $(if ($hasCaption) { [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](0.5 * $buttonWidth), $buttonY) })
+            Maximize = $(if ($hasCaption) { [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](1.5 * $buttonWidth), $buttonY) })
+            Close = $(if ($hasCaption) { [BambooLeafFrameProbe]::Hit($hwnd, $bounds.left + $buttons.left + [int](2.5 * $buttonWidth), $buttonY) })
             TopBorder = [BambooLeafFrameProbe]::Hit($hwnd, [int](($bounds.left + $bounds.right) / 2), $bounds.top + 2)
         } | ConvertTo-Json -Compress
     } finally {

@@ -28,6 +28,16 @@ fn main() {
     // Tauri applies the default small icon to the welcome window and every project window.
     let mut context = tauri::generate_context!();
     context.set_default_window_icon(Some(tauri::include_image!("icons/window-icon.png")));
+    // Choose the caption before creating the launcher so the stock title bar cannot flash.
+    if let Some(config) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|window| window.label == "main")
+    {
+        config.decorations = window_frame::uses_native_caption();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())

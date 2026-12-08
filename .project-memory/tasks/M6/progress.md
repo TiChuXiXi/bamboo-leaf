@@ -113,3 +113,7 @@ Windows release 复测设置实时预览、取色器和文件树的拖动，均�
 ## 2026-12-08 0.2.4 预发行
 
 用户授权提交、推送并发布新版。0.2.4 汇入设置最小化与退出确认、界面标识简化和变更文件名下划线修复，同时包含自 0.2.3 标签以来的 Git 界面、引用加载及原位更新安装页改进。沿用 Windows 10/11 x64 NSIS 和原安装登记。安装包校验与验证见 GitHub [0.2.4 发布记录](https://github.com/TiChuXiXi/bamboo-leaf/releases/tag/v0.2.4)。
+
+## 2026-12-08 Windows 10 单层顶栏
+
+欢迎窗口与项目窗口在 Windows 10 关闭原生标题栏，仅使用工作台顶栏。Windows 11 的集成顶栏已通过正常 Release 复验。Windows 10 分支在 Win11 26300 上强制启用验证，创建和还原后的窗口均无系统标题栏样式。Windows 10 实机验证待补。[验收记录](../../../docs/acceptance/UI_REDESIGN.md#2026-12-08-windows-10-单层顶栏)
