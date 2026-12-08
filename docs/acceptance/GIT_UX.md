@@ -206,3 +206,85 @@ Windows release 在浅色和深色主题下均核对实际 Git 变更、未跟�
 旧版变更列表把文件名和路径绘制在 1 倍行高的省略号裁切区域内。文件名保留真实下划线，字形底部被裁掉。新版将列表文字行高设为 1.4 倍，文件按钮随两行内容增高。
 
 `scripts/project.ps1 build` 已更新标准 Windows Release。隔离 Git 仓库的 `file-status` 用例在旧版暖色主题复现 1 倍行高，修复后在暖色、浅色、深色验证改动和未跟踪的 SQL 文件名、两行高度、状态色及暂存分组。 [修复前](../../runtime/artifacts/git-ux/file-status/underscore-baseline-warm.png) · [修复后](../../runtime/artifacts/git-ux/file-status/file-status-warm.png)
+
+## 2026-12-08 版本历史筛选与拓扑复验
+
+分支与标签单击只选中，双击或 Enter 筛选。当前检出定位只展开和选中对应树节点，游离 HEAD 独立列出。引用下拉移除，当前筛选显示为可关闭标签。提交搜索左缘与时间列文字对齐。提交行取消横向分隔线，长引用名称省略时仍显示图标和准确数量。拓扑按真实父子关系绘制，优先延续第一父轨道并以曲线绘制合流，列表继续按提交时间降序。
+
+- Windows 11 26300、Git 2.49.0.windows.1。标准 `scripts/project.ps1 check`、`test`、`build` 通过，8 项前端和 11 项 Rust 测试通过。
+- `test-git-ux-desktop.mjs g1` 通过。真实鼠标验证悬浮、单击选中、双击分支与标签、关闭筛选标签并保留提交搜索。提交 ID 与 Git CLI 一致，720 px 窗口无横向溢出。 [筛选截图](../../runtime/artifacts/git-ux/g1/history-branch-filter.png)
+- `test-git-ux-desktop.mjs compact-history` 通过。五父合并对应行占 60 px，普通行预留 36 px，提交编号对齐。长名称省略后仍显示 3 个分支，游离 HEAD 可用 Enter 筛选。深色主题在 150% 设备缩放下验证 Canvas 像素和绘制尺寸。 [浅色图](../../runtime/artifacts/git-ux/compact-history/three-and-five-lanes.png) · [深色图](../../runtime/artifacts/git-ux/compact-history/three-and-five-lanes-dark.png)
+- `test-m3-desktop.mjs` 通过。20,050 条真实提交连续分页并跳到第 20,000 条，首屏 941 ms，深页跳转 1147 ms，跳转后渲染 9 行。大仓窗口和三窗口完整进程树私有工作集为 226.2 MiB、629.4 MiB。文件历史、Blame 与合并父提交比较通过。 [运行日志](../../runtime/artifacts/history-review-m3.log)
+
+## 2026-12-08 拓扑直线复验
+
+根据用户补充的参考图，拓扑同轨用竖线，分叉、合流及跨轨连接用直斜线，分页及筛选边界继续用虚线。标准 Windows Release 构建、类型检查和 8 项前端测试通过。隔离真实 Git 仓库的 `compact-history` 通过五父合并、深色 150% 设备缩放及游离 HEAD 检查。 [直线截图](../../runtime/artifacts/git-ux/compact-history/three-and-five-lanes.png) · [运行日志](../../runtime/artifacts/history-straight-desktop.log)
+
+## 2026-12-08 拓扑端点对齐
+
+跨轨斜线以相邻行的节点中心高度为端点。同行进方向的分支轨道分别保留到真实共同父提交，再在该节点中心汇合。视口首尾依旧裁剪，斜线跟随提交行滚动。
+
+标准 Windows Release 构建和类型检查通过。9 项前端测试通过，其中新增回归直接断言分叉、汇合的 Canvas 直线坐标。真实五父合并和 150% 设备缩放通过，20,050 条提交的分页与第 20,000 条跳转通过，跳转后渲染 9 行。该次采样首屏 855 ms，深页 769 ms，大仓窗口和三窗口进程树私有工作集为 258.3 MiB、686.5 MiB。 [实测截图](../../runtime/artifacts/git-ux/compact-history/three-and-five-lanes.png) · [桌面日志](../../runtime/artifacts/history-node-alignment-desktop.log) · [大仓日志](../../runtime/artifacts/history-node-alignment-m3.log)
+
+## 2026-12-08 合并轨道与间距复验
+
+当合并节点的父提交已经沿左轨显示时，返回路径沿合并节点所在轨道向下，在父节点中心汇合。额外路径从右侧分出。轨道中心间距由 12 调为 17 CSS px，三轨与五轨分别为 51 px 和 85 px。
+
+- Windows 11 26300，标准 Release 构建、类型检查和 10 项前端测试通过。新增回归覆盖已存在左父轨的双亲合并，旧实现的节点轨道为 0、1、1、0，修正后为 0、1、2、0。
+- 截图对应的四条真实提交以独立应用配置只读打开，画布像素测得轨道 0、1、2、0，轨距 17 px。 [四行实测图](../../runtime/artifacts/history-left-join.png)
+- 隔离仓库验证五父合并、51/85 px 实际留宽、深色 150% 缩放与游离 HEAD。并行运行时一次悬浮断言失败，独立复跑通过。 [桌面日志](../../runtime/artifacts/history-lane-spacing-desktop.log)
+- 20,050 条历史分页与第 20,000 条跳转通过。首屏 766 ms，深页 762 ms，跳转后渲染 9 行。大仓窗口和三窗口完整进程树私有工作集分别为 246.3 MiB、683.9 MiB。 [大仓日志](../../runtime/artifacts/history-lane-spacing-m3.log)
+
+## 2026-12-08 完整历史轨道收拢
+
+合流后立即收拢空轨，延续路径保持左右顺序和颜色，共同父提交的连线仍接圆点中心。中心间距为 17 CSS px。
+
+- Windows 11 26300 标准 Release、类型检查和 11 项前端测试通过。连续合并单测覆盖前一处分支释放轨道后，下一处合并及其父路径的节点和线段坐标。
+- 在独立应用配置中只读加载截图对应仓库的全部 422 条提交。对照参考图的 12 个节点逐一测量轨道，并分别检验前一个合并后的中轨直线、`update` 的回收斜线及共同父节点的汇合线。 [完整历史截图](../../runtime/artifacts/history-complete-lanes.png) · [像素测量](../../runtime/artifacts/history-complete-lanes.log)
+- 五父合并、深色 150% 缩放和 20,050 条提交分页通过。大仓首屏 757 ms，深页 762 ms，跳转后渲染 9 行。大仓窗口私有工作集 231.4 MiB，三窗口完整进程树 667.4 MiB。 [桌面日志](../../runtime/artifacts/history-packed-lanes-desktop.log) · [大仓日志](../../runtime/artifacts/history-packed-lanes-m3.log)
+
+## 2026-12-08 提交圆点统一尺寸
+
+全部提交圆点沿用普通节点的 3.5 CSS px 半径。节点坐标、轨距及连线布局继续通过原有回归。
+
+Windows Release 构建、类型检查和 11 项前端测试通过。绘图回归在旧实现复现了 4.4 与 3.5 CSS px 的半径差异。只读加载完整 422 条提交，WebView2 的 Canvas 实测全部半径均为 3.5 CSS px。 [截图](../../runtime/artifacts/history-uniform-nodes.png) · [测量日志](../../runtime/artifacts/history-uniform-nodes.log)
+
+## 2026-12-08 多分支拓扑排序复验
+
+本机服务沿真实第一父链确定支路顺序，再把各行的提交与经过线一起排布。Canvas 按相邻行的实际轨道绘制，分页和直接跳转使用同一份全局顺序。保留 17 px 轨距、7 px 节点及原有时间顺序。 [公开布局思路参考](https://github.com/JetBrains/intellij-community/blob/master/platform/vcs-log/graph/src/com/intellij/vcs/log/graph/impl/permanent/GraphLayoutBuilder.kt)
+
+- 标准 Windows Release、类型检查、5 项前端及 13 项 Rust 测试通过。新增原生回归核对多路径同列排序、直接跳页、异序父节点及筛选边界。
+- 在未筛选的 422 条真实记录中，通过 Canvas 逐点对照七月参考段的 31 个节点和 138 段连线，以及四月参考段的 12 个节点和 37 段连线。 [七月实测](../../runtime/artifacts/history-ranked-july.png) · [四月实测](../../runtime/artifacts/history-ranked-april.png) · [测量日志](../../runtime/artifacts/history-ranked-reference.log)
+- 五父合并、150% 缩放、分支与标签筛选、720 px 窄窗均通过。20,050 条提交分页及第 20,000 条跳转通过，首屏 941 ms，深页 954 ms，跳转后渲染 9 行。大仓窗口和三窗口完整进程树私有工作集为 249.2 MiB、668.4 MiB。 [桌面日志](../../runtime/artifacts/history-ranked-desktop.log) · [筛选日志](../../runtime/artifacts/history-ranked-filter.log) · [大仓日志](../../runtime/artifacts/history-ranked-m3.log)
+
+## 2026-12-08 十月主轨与长边箭头复验
+
+按第一张参考图，所选或当前分支的第一父链优先排入左轨。长边在两端显示延续箭头，释放中段轨道。短线与上箭头汇入同一提交时，短线走内侧，箭头占旁轨。
+
+- 使用未筛选的 422 条真实记录，只读对照十月段 31 个节点、65 段可见线和两处上箭头。复验七月段 31 个节点、138 段连线，以及四月段 12 个节点、37 段连线。 [十月实测图](../../runtime/artifacts/history-priority-october.png) · [测量日志](../../runtime/artifacts/history-priority-reference.log)
+- Windows Release 构建、类型检查、5 项前端与 16 项 Rust 测试通过。五父合并、150% 缩放、筛选和窄窗通过。 [桌面日志](../../runtime/artifacts/history-priority-desktop.log) · [筛选日志](../../runtime/artifacts/history-priority-filter.log)
+- 20,050 条提交分页和第 20,000 条跳转通过。此次首屏 855 ms，深页 776 ms，跳转后仅渲染 9 行。大仓窗口与三窗口完整进程树的私有工作集分别为 254.9 MiB 和 681.2 MiB。 [大仓日志](../../runtime/artifacts/history-priority-m3.log)
+
+## 2026-12-08 拓扑箭头跳转复验
+
+长边箭头绑定当前历史快照中的真实端点，鼠标点击或键盘激活后选中该提交，转移焦点并读取详情。目标跨页时在当前筛选中加载目标附近的记录，并核对完整提交 ID。
+
+- Windows Release 构建、类型检查、6 项前端与 16 项 Rust 测试通过。原生回归检查两端完整对象 ID 和序号，Canvas 回归覆盖页尾和裁剪后的点击区域。
+- 在截图对应的真实仓库中，鼠标沿上箭头跳到另一端，键盘沿下箭头返回。已核对选中行、焦点、真实提交详情与筛选。 [目标行截图](../../runtime/artifacts/history-arrow-target.png) · [桌面日志](../../runtime/artifacts/history-arrow-navigation-live.log)
+- 20,050 条真提交历史中，鼠标和键盘从两个方向跨越 20,049 行到达目标，连续分页及序号跳转复验通过。首屏 764 ms，序号深页 1159 ms，深页渲染 9 行。大仓窗口和三窗口进程树私有工作集为 237.9 MiB 和 662.4 MiB。 [大仓日志](../../runtime/artifacts/history-arrow-navigation-m3.log)
+
+## 2026-12-08 十月下箭头与旁轨复验
+
+下箭头让出终止行的提交轨道，多个箭头保持相对顺序，其他经过线继续沿各自轨道。参考段第一处箭头沿右轨竖直向下，第二处从 `9d17efbe` 的节点中心斜向右轨，`133421b8` 及其后续提交沿左轨排布。
+
+- Windows Release、类型检查、6 项前端和 17 项 Rust 测试通过。新增原生回归在旧版复现下一提交被挤入右轨，修正后核对箭头真实目标和跨页线段。
+- 在 423 条未筛选的真实提交中完成对照。参考段 10 个节点、14 段可见线和 2 个箭头符合预期，两个箭头分别点击选中 `54ae01dd`、`d3904e93`。此前十月、七月、四月的 74 个对照节点和 240 段可见线也通过。 [实测图](../../runtime/artifacts/history-downward-upper-october.png) · [测量日志](../../runtime/artifacts/history-downward-reference.log)
+- 20,050 条提交分页与第 20,000 条跳转通过，双向箭头用鼠标和键盘跨越 20,049 行通过。首屏 669 ms，深页 665 ms，深页渲染 9 行。大仓和三窗口完整进程树的私有工作集分别为 250.3 MiB 和 684.0 MiB。 [大仓日志](../../runtime/artifacts/history-downward-m3.log)
+
+## 2026-12-08 箭头跳转后的双向分页
+
+相邻页目标接到已载入的范围，远距离跳转同时保留目标上方的上下文。向上滚动读取较新的页，拼接时保留视口锚点与所选提交。前端保留最多 8,192 行元数据，滚动视口仍虚拟渲染。
+
+- Windows Release 构建、类型检查、6 项前端测试和 17 项 Rust 测试通过。
+- WebView2 在真实仓库只加载 `1–128` 后单击 `d3904e93` 的箭头。旧版落在 `143–270` 顶部，向上无法滚动。新版接成 `1–256`，滚回第一条提交后详情仍显示 `d3904e93`。 [实测日志](../../runtime/artifacts/history-arrow-scroll-live.log)
+- 20,050 条历史的桌面回归通过。先跨 20,049 行跳到旧提交，再用滚轮加载较新的 128 条记录，校验页缝相邻提交、视口位置和所选详情，再用键盘沿反向箭头返回。首屏 777 ms，深页 859 ms，深页渲染 8 行。大仓窗口与三窗口进程树私有工作集为 242.8 MiB、636.7 MiB。 [大仓日志](../../runtime/artifacts/history-arrow-scroll-m3.log)

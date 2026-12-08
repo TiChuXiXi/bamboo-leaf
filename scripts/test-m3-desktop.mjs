@@ -247,6 +247,35 @@ async function workbench(fixture) {
   return { round, blameMs }
 }
 
+/**
+ * Activates a visible graph arrow using the requested input device and waits for the real target.
+ * Resolves once the destination row has selection, focus and matching commit details.
+ */
+async function activateGraphArrow(page, oid, keyboard = false) {
+  const selector = '.history-arrow-hit[data-target-commit="' + oid + '"]'
+  const point = await until('visible graph arrow to ' + oid.slice(0, 9), () => page.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(selector)})
+    if (!button || button.disabled || !button.getClientRects().length) return false
+    const bounds = button.getBoundingClientRect()
+    const x = Math.round(bounds.left + bounds.width / 2)
+    const y = Math.round(bounds.top + bounds.height / 2)
+    if (!button.contains(document.elementFromPoint(x, y))) return false
+    if (${keyboard}) button.focus({ preventScroll: true })
+    return { x, y }
+  })()`))
+  if (keyboard) {
+    await key(page, 'Enter', 13)
+  } else {
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point })
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point })
+  }
+  await until('graph arrow selected and focused ' + oid.slice(0, 9), () => page.evaluate(`(() => {
+    const row = document.activeElement
+    return row?.dataset.commit === ${JSON.stringify(oid)} && row.getAttribute('aria-pressed') === 'true'
+  })()`))
+  await selected(page, oid)
+}
+
 /** Verifies initial, adjacent and deep virtual history rows and collects complete desktop resources. */
 async function stress(project, active, extra) {
   const big = await launch(project, profile + '-large', { profile: await mkdtemp(join(tmpdir(), 'bambooleaf-m3-large-settings-')) })
@@ -274,6 +303,38 @@ async function stress(project, active, extra) {
     'document.querySelector(".history-row")?.dataset.commit === ' + JSON.stringify(order[0]),
   ))
   const initialHistoryMs = performance.now() - started
+  // The clock-skewed root and its direct child are separated by virtually the entire time-ordered history.
+  const oldestChild = order.at(-1)
+  assert.equal(await git(project, 'show', '-s', '--format=%P', oldestChild), order[0])
+  await activateGraphArrow(big.page, oldestChild)
+  const landing = await big.page.evaluate(`(() => {
+    const scroll = document.querySelector('.history-scroll')
+    const frame = scroll.getBoundingClientRect()
+    return {
+      first: Number(document.querySelector('.history-footer > span').textContent.split('–')[0]),
+      scrollTop: scroll.scrollTop, x: Math.round(frame.left + 60), y: Math.round(frame.top + 30),
+    }
+  })()`)
+  assert.ok(landing.first > 128 && landing.scrollTop > 27, 'a distant jump must show newer context immediately')
+  await big.page.send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel', x: landing.x, y: landing.y, deltaX: 0, deltaY: -5000,
+  })
+  // The first visible commit at the seam should stay put while the freshly loaded rows above it join.
+  await until('scroll upward loads newer commits at the current viewport anchor', () => big.page.evaluate(`(() => {
+    const footer = document.querySelector('.history-footer > span').textContent
+    const start = Number(footer.split('–')[0])
+    const top = document.querySelector('.history-scroll').getBoundingClientRect().top
+    const visible = [...document.querySelectorAll('.history-row')]
+    const anchor = visible.findIndex(row => row.dataset.commit === ${JSON.stringify(order[landing.first - 1])})
+    return start === ${landing.first - 128} && anchor > 0
+      && visible[anchor - 1].dataset.commit === ${JSON.stringify(order[landing.first - 2])}
+      && Math.abs(visible[anchor].getBoundingClientRect().top - top) < 2
+  })()`))
+  await selected(big.page, oldestChild)
+  await big.page.evaluate('(() => { const el = document.querySelector(".history-scroll"); el.scrollTop = el.scrollHeight; })()')
+  await activateGraphArrow(big.page, order[0], true)
+  assert.equal(await big.page.evaluate('document.querySelector(".history-query input")?.value'), '')
+  console.log('PASS graph arrows jump across 20,049 rows and scrolling up preserves selection, continuity and viewport position')
   await big.page.evaluate('(() => { const el = document.querySelector(".history-scroll"); el.scrollTop = el.scrollHeight; })()')
   await waitText(big.page, '1–256')
   // Keep the page boundary in view to verify both pages share the same global date order.

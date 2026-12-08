@@ -1,9 +1,11 @@
 // Read Git history, commit trees and line attribution through bounded native commands.
+mod graph;
+
 use crate::git::{self, Diff, Repository};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -92,16 +94,9 @@ pub struct Page {
     references: Vec<Reference>,
     stamp: String,
     next: Option<usize>,
-    graph: Vec<GraphLinks>,
+    graph: Vec<graph::Row>,
+    graph_tail: Vec<graph::Line>,
     path_limited: bool,
-}
-
-// Edges are directed forward in display order. The commit details always keep the true parents.
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct GraphLinks {
-    following: Vec<String>,
-    omitted_parent: bool,
 }
 
 struct ChronologyRow {
@@ -331,6 +326,36 @@ fn references(repo: &Repository, cancel: &AtomicBool) -> Result<RefSnapshot, Str
     })
 }
 
+/// Returns the graph's starting commit IDs in branch priority order from the existing reference snapshot.
+/// Uses the selected tip, then the checkout and declared defaults, followed by named branches. Does no I/O.
+fn graph_tips<'a>(snapshot: &'a RefSnapshot, selected: Option<&'a str>) -> Vec<&'a str> {
+    let mut defaults = Vec::new();
+    let mut branches = Vec::new();
+    for reference in &snapshot.names {
+        if let Some(name) = reference.name.strip_prefix("refs/heads/") {
+            branches.push((name, reference.name.as_str(), reference.oid.as_str()));
+        } else if let Some((_, name)) = reference
+            .name
+            .strip_prefix("refs/remotes/")
+            .and_then(|remote| remote.split_once('/'))
+        {
+            if name == "HEAD" && reference.symbolic.is_some() {
+                defaults.push(reference.oid.as_str());
+            } else if reference.symbolic.is_none() {
+                branches.push((name, reference.name.as_str(), reference.oid.as_str()));
+            }
+        }
+    }
+    // Compare branch names without their local or remote namespace, keeping equivalent refs together.
+    branches.sort_unstable();
+    selected
+        .into_iter()
+        .chain(snapshot.head.as_deref())
+        .chain(defaults)
+        .chain(branches.into_iter().map(|(_, _, oid)| oid))
+        .collect()
+}
+
 /// Finds bounded commit IDs for an exact hash or prefix; other input remains a literal message filter.
 fn hashes(
     repo: &Repository,
@@ -480,6 +505,7 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
             stamp: initial.stamp,
             next: None,
             graph: Vec::new(),
+            graph_tail: Vec::new(),
             path_limited: !path.is_empty() || repo.scope != repo.root,
         });
     }
@@ -571,13 +597,15 @@ fn log(repo: &Repository, request: &Read, cancel: &AtomicBool) -> Result<Page, S
     }
     // Keep Git's topological order only as a stable tie-break for identical commit timestamps.
     order.sort_by_key(|row| Reverse(row.timestamp));
-    let (rows, graph, next) = chronological_page(repo, &order, *offset, cancel)?;
+    let tips = graph_tips(&initial, start.as_deref());
+    let (rows, graph, next) = chronological_page(repo, &order, *offset, &tips, cancel)?;
     if references(repo, cancel)?.stamp != initial.stamp {
         return Err("git_history_changed".into());
     }
     Ok(Page {
         rows,
-        graph,
+        graph: graph.rows,
+        graph_tail: graph.tail,
         next,
         references: initial.names,
         stamp: initial.stamp,
@@ -643,14 +671,15 @@ fn chronological_page(
     repo: &Repository,
     order: &[ChronologyRow],
     offset: usize,
+    tips: &[&str],
     cancel: &AtomicBool,
-) -> Result<(Vec<Commit>, Vec<GraphLinks>, Option<usize>), String> {
+) -> Result<(Vec<Commit>, graph::Layout, Option<usize>), String> {
     let end = (offset + PAGE).min(order.len());
     let Some(selected) = order
         .get(offset..end)
         .filter(|selected| !selected.is_empty())
     else {
-        return Ok((Vec::new(), Vec::new(), None));
+        return Ok((Vec::new(), graph::Layout::default(), None));
     };
     let mut args = vec![
         "log",
@@ -686,42 +715,8 @@ fn chronological_page(
     if tokens.any(|field| !field.is_empty()) {
         return Err("git_history_output".into());
     }
-    let graph = chronological_links(order, offset, end, cancel)?;
+    let graph = graph::layout(order, offset, end, tips, cancel)?;
     Ok((rows, graph, (end < order.len()).then_some(end)))
-}
-
-/// Orients each real relationship toward the row drawn later, including parents with newer clock times.
-fn chronological_links(
-    order: &[ChronologyRow],
-    offset: usize,
-    end: usize,
-    cancel: &AtomicBool,
-) -> Result<Vec<GraphLinks>, String> {
-    let positions: HashMap<_, _> = order
-        .iter()
-        .enumerate()
-        .map(|(index, row)| (row.oid.as_str(), index))
-        .collect();
-    let mut links: Vec<_> = (offset..end).map(|_| GraphLinks::default()).collect();
-    for (index, child) in order.iter().enumerate().skip(offset) {
-        if index.is_multiple_of(1024) && cancel.load(Ordering::Relaxed) {
-            return Err("git_cancelled".into());
-        }
-        for parent in &child.parents {
-            match positions.get(parent.as_str()).copied() {
-                Some(other) if (offset..end).contains(&other) && other < index => {
-                    // With a newer parent, its row starts the edge toward this actual child.
-                    links[other - offset].following.push(child.oid.clone());
-                }
-                Some(other) if index < end && other > index => {
-                    links[index - offset].following.push(parent.clone());
-                }
-                None if index < end => links[index - offset].omitted_parent = true,
-                _ => (),
-            }
-        }
-    }
-    Ok(links)
 }
 
 /// Reads and validates the complete parent IDs shared by both native log formats.

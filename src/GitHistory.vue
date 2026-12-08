@@ -1,29 +1,35 @@
 <!-- Render real Git references, virtualized history graph and read-only version details. -->
 <script setup lang="ts">
 import BlLoading from './BlLoading.vue'
-import { CircleCheck, Clock3, Copy, Folder, GitBranch, GitCommitHorizontal, Search, SlidersHorizontal, Tag, UserRound, X } from '@lucide/vue'
+import { CircleCheck, Clock3, Copy, Folder, GitBranch, GitCommitHorizontal, Search, SlidersHorizontal, Tag, Tags, UserRound, X } from '@lucide/vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import { NIcon } from 'naive-ui'
 // Present native commit pages, bounded on-screen graph rows, and exact revision navigation.
-import { NAlert, NButton, NCheckbox, NDropdown, NInput, NInputNumber, NSelect, NSplit, NTree } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NDropdown, NInput, NInputNumber, NSelect, NSplit, NTag, NTree } from 'naive-ui'
 import type { TreeOption } from 'naive-ui'
 import { filterTree, insertTreeLeaf, treeGroup } from './git-tree'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { cancelHistory, historyError, historyRead } from './git-history'
-import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, HistoryChange, HistoryReference, HistoryNavigation, RevisionDiff } from './git-history'
-import { createGraph, DEFAULT_GRAPH_WIDTH, drawGraph, GRAPH_LANE_WIDTH, requiredGraphWidth, ROW_HEIGHT } from './history-graph'
-import type { GraphRow } from './history-graph'
+import type { ChangeSet, Commit, CommitDetail, FileHistoryTarget, GraphArrow, GraphLine, GraphRow, HistoryChange, HistoryReference, HistoryNavigation, RevisionDiff } from './git-history'
+import { DEFAULT_GRAPH_WIDTH, drawGraph, graphArrowTargets, GRAPH_LANE_WIDTH, requiredGraphWidth, ROW_HEIGHT } from './history-graph'
 import { diagnostics } from './appearance-client'
 import type { Activity } from './appearance-client'
 
 // The details region may override the palette of its neighboring history list.
 const props = defineProps<{ repo: string; repositoryRoot?: string; remotes?: string[]; branch?: string | null; opened: boolean; generation: number; paletteVersion: string; target?: FileHistoryTarget; navigation?: HistoryNavigation; detailsStyle?: Record<string, string> }>()
 const emit = defineEmits<{ close: []; diff: [target: RevisionDiff]; back: []; refMenu: [reference: string, event: MouseEvent]; manage: [oid: string, operation?: 'cherry_pick' | 'revert' | 'tags'] }>()
+// The native log returns up to 128 rows per request. Limit the resident window in either direction.
+const HISTORY_PAGE_SIZE = 128
+const MAX_HISTORY_ROWS = 8192
+type PageMode = 'reset' | 'seek' | 'newer' | 'older'
 const rows = shallowRef<Commit[]>([])
 const graphRows = shallowRef<GraphRow[]>([])
+const graphTail = shallowRef<GraphLine[]>([])
 // An absent snapshot is still loading; an empty snapshot is a verified Git result.
 const references = shallowRef<HistoryReference[]>()
 const pathLimited = ref(false)
+// Tree selection is local navigation until the user explicitly applies that reference.
+const selectedRef = ref('all')
 const reference = ref('all')
 const excludedRef = ref<string>()
 const writer = ref('')
@@ -37,7 +43,12 @@ const refSearch = ref('')
 const refsPane = ref<HTMLElement>()
 const expandedRefs = ref<Array<string | number>>(['local', 'remote'])
 // Keep reference rows compact without changing tree density elsewhere in the workbench.
-const referenceTreeTheme = { nodeHeight: '20px', nodeWrapperPadding: '0', fontSize: '13px', lineHeight: '1.35' }
+const referenceTreeTheme = {
+  nodeHeight: '20px', nodeWrapperPadding: '0', fontSize: '13px', lineHeight: '1.35',
+  nodeColorHover: 'color-mix(in srgb, var(--accent) 21%, var(--panel))',
+  nodeColorPressed: 'color-mix(in srgb, var(--accent) 30%, var(--panel))',
+  nodeColorActive: 'color-mix(in srgb, var(--accent) 28%, var(--panel))',
+}
 const detailLayout = ref(0.53)
 const detailTree = ref(false)
 const selectedFile = shallowRef<HistoryChange>()
@@ -98,6 +109,8 @@ const referenceTree = computed<TreeOption[]>(() => {
   const remoteGroups = [...remotes].map(([name, group]) => treeGroup('remote/' + name, name, group.rows, group.count))
   return [
     { key: 'all', label: '全部提交' },
+    // Detached worktrees still expose HEAD as a concrete ref to activate from the tree.
+    ...(props.branch === null ? [{ key: 'HEAD', fullName: 'HEAD', label: '当前 HEAD' }] : []),
     treeGroup('local', '本地分支', local, localCount),
     treeGroup('remote', '远程分支', remoteGroups, [...remotes.values()].reduce((sum, group) => sum + group.count, 0)),
     treeGroup('tags', '标签', tags, tagCount),
@@ -114,6 +127,24 @@ const decorations = computed(() => {
   }
   return byCommit
 })
+// Compute reference badges once per Git snapshot. Counts include only real refs of the displayed kind.
+const referenceBadges = computed(() => {
+  const badges = new Map<string, Array<{ kind: string; text: string; names: string; count: number; icon: typeof Tag }>>()
+  for (const [oid, refs] of decorations.value) {
+    const groups = [
+      { kind: '分支', items: refs.filter(item => !item.name.startsWith('refs/tags/')), icon: GitBranch },
+      { kind: '标签', items: refs.filter(item => item.name.startsWith('refs/tags/')), icon: Tag },
+    ]
+    badges.set(oid, groups.filter(group => group.items.length).map(({ kind, items, icon }) => ({
+      kind,
+      text: shortReference(items[0]!.name),
+      names: items.length + ' 个' + kind + '：' + items.map(item => item.name).join(' · '),
+      count: items.length,
+      icon: items.length > 1 ? Tags : icon,
+    })))
+  }
+  return badges
+})
 const followAllowed = computed(() => !!fileFilter.value.trim() && !/[\\/]$/.test(fileFilter.value.trim()) && reference.value !== 'all')
 const filterCount = computed(() => [writer.value, since.value, until.value, fileFilter.value,
   follow.value && followAllowed.value].filter(Boolean).length)
@@ -128,21 +159,54 @@ const commitActions = computed(() => [
 ] as const)
 const contextMenu = ref<{ x: number; y: number }>()
 
-/** Selects a real ref as a history query. Folder clicks expand without making a Git write. */
-function selectReference(keys: Array<string | number>, options: Array<TreeOption | null>) {
-  if (!keys.length || options[0]?.children || typeof keys[0] !== 'string') return
+/** Returns the display name of a full Git ref or HEAD. Has no side effects. */
+function shortReference(name: string) {
+  if (name === 'HEAD') return '当前 HEAD'
+  return name.replace(/^refs\/(heads|remotes|tags)\//, '')
+}
+
+const activeReferenceLabel = computed(() => excludedRef.value
+  ? shortReference(reference.value) + ' · 排除 ' + shortReference(excludedRef.value)
+  : shortReference(reference.value))
+
+/** Applies a reference tree leaf key and switches narrow layouts to the resulting commit list. Returns nothing. */
+function applyReference(key: string) {
+  selectedRef.value = key
   excludedRef.value = undefined
-  reference.value = keys[0]
+  reference.value = key
   compactPane.value = 'log'
 }
 
-/** Returns accessible full ref labels and the existing context action. Does not select or change a ref. */
+/** Removes only the reference and range filters, returning the tree selection to all commits. Returns nothing. */
+function clearReference() {
+  applyReference('all')
+}
+
+/** Maps a tree option to either expansion or selection. Has no side effects. */
+function referenceClickBehavior({ option }: { option: TreeOption }) {
+  return option.children ? 'toggleExpand' : 'toggleSelect'
+}
+
+/** Applies the keyboard-highlighted leaf on Enter, letting Naive UI handle folder expansion. Returns nothing. */
+function activatePendingReference(event: KeyboardEvent) {
+  if (!(event.currentTarget instanceof HTMLElement) || event.repeat) return
+  const key = event.currentTarget.querySelector<HTMLElement>('.n-tree-node--pending')?.dataset.historyRef
+  if (key === 'all' || key === 'HEAD' || key?.startsWith('refs/')) {
+    event.preventDefault()
+    event.stopPropagation()
+    applyReference(key)
+  }
+}
+
+/** Builds labels and event handlers for a reference option. The handlers apply the filter or open the existing ref menu. */
 function refNodeProps({ option }: { option: TreeOption }) {
   const key = option.key
-  if (typeof key !== 'string' || typeof option.fullName !== 'string') return {}
+  if (typeof key !== 'string' || option.children) return {}
   return {
-    'aria-label': String(option.label) + ' · ' + option.fullName,
+    'aria-label': typeof option.fullName === 'string' ? String(option.label) + ' · ' + option.fullName : String(option.label),
+    'data-history-ref': key,
     'aria-current': key === currentRef.value ? 'true' as const : undefined,
+    onDblclick: () => applyReference(key),
     onContextmenu: key.startsWith('refs/') ? (event: MouseEvent) => {
       event.preventDefault()
       emit('refMenu', key, event)
@@ -158,11 +222,11 @@ function revealCurrentRef() {
 
 watch(() => props.branch, revealCurrentRef, { immediate: true })
 
-/** Clears branch search, scopes the log to the current ref, and scrolls its leaf into view when attached. */
+/** Reveals and selects the checkout in the tree. Resolves after scrolling the current ref into view. */
 async function locateCurrent() {
   refSearch.value = ''
-  excludedRef.value = undefined
-  reference.value = currentRef.value
+  selectedRef.value = currentRef.value
+  compactPane.value = 'refs'
   revealCurrentRef()
   await nextTick()
   refsPane.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
@@ -223,16 +287,12 @@ function clearAttributionFilter() {
   positionalHint.value = ''
   fileFilter.value = ''
   follow.value = false
-  excludedRef.value = undefined
-  reference.value = 'all'
+  clearReference()
 }
-const referenceOptions = computed(() => [
-  { label: '所有分支与标签', value: 'all' },
-  { label: '当前 HEAD', value: 'HEAD' },
-  ...(references.value ?? []).map(({ name }) => ({ value: name, label: name.replace(/^refs\/(heads|remotes|tags)\//, '$1/').replace(/^heads\//, '') })),
-])
 const comparisonOptions = computed(() => [
-  ...referenceOptions.value.slice(2),
+  ...(references.value ?? []).map(({ name }) => ({
+    value: name, label: name.startsWith('refs/heads/') ? shortReference(name) : name.slice('refs/'.length),
+  })),
   ...rows.value.map(row => ({ value: row.oid, label: row.oid.slice(0, 10) + ' · ' + row.subject })),
 ])
 const sparse = computed(() => !!(writer.value || search.value || since.value || until.value || fileFilter.value))
@@ -240,9 +300,17 @@ const visibleStart = computed(() => Math.max(0, Math.floor(scroll.value / ROW_HE
 const visibleEnd = computed(() => Math.ceil((scroll.value + viewport.value) / ROW_HEIGHT) + 3)
 const visible = computed(() => rows.value.slice(visibleStart.value, visibleEnd.value))
 const visibleGraph = computed(() => graphRows.value.slice(visibleStart.value, visibleEnd.value))
+// Continue with the next loaded row, or use the native exit frame at the end of the page.
+const visibleGraphTail = computed(() => graphRows.value[visibleEnd.value]?.incoming ?? graphTail.value)
 // Size each subject independently, while the common canvas spans the widest visible row.
 const visibleGraphWidths = computed(() => visibleGraph.value.map(row => Math.min(requiredGraphWidth(row), graphLimit.value)))
 const canvasWidth = computed(() => Math.max(DEFAULT_GRAPH_WIDTH, ...visibleGraphWidths.value))
+// Identify each arrow by its history row so keyboard focus survives a virtual window shift.
+const visibleArrows = computed(() => graphArrowTargets(visibleGraph.value, visibleGraphTail.value, canvasWidth.value)
+  .map(arrow => ({
+    ...arrow,
+    key: (pageStart.value + visibleStart.value + Math.floor(arrow.y / ROW_HEIGHT)) + ':' + arrow.x + ':' + arrow.target.oid,
+  })))
 const changes = computed(() => compared.value ?? detail.value?.changes)
 const paths = computed(() => {
   const files = changes.value?.files ?? []
@@ -300,14 +368,18 @@ let detailRequest = 0
 let queryTimer: ReturnType<typeof setTimeout> | undefined
 let observer: ResizeObserver | undefined
 let palette: string[] = []
-let graph = createGraph()
 
-/** Reads a native page and updates only the current view. Keeps a bounded segment of 8,192 rows. */
-async function loadPage(offset: number, replace: boolean) {
+/**
+ * Reads a page at the given offset. A reset starts a fresh query, a seek replaces the loaded window,
+ * and directional reads join the current snapshot. An arrow must match the returned full ID.
+ * Resolves after updating the view, or reports the native read error without applying a stale page.
+ */
+async function loadPage(offset: number, mode: PageMode, jump?: GraphArrow) {
   const id = ++logRequest
+  const selectionAtStart = detailRequest
   loading.value = true
   failure.value = ''
-  if (replace) {
+  if (mode === 'reset') {
     snapshot = null
     nextPage.value = null
     // Keep the currently displayed page until the replacement request succeeds.
@@ -318,23 +390,42 @@ async function loadPage(offset: number, replace: boolean) {
       author: writer.value.trim(), text: search.value.trim(), since: since.value.trim(), until: until.value.trim(),
       path: fileFilter.value, follow: follow.value && followAllowed.value,
     })
-    if (id !== logRequest) return
+    if (id !== logRequest || (jump && selectionAtStart !== detailRequest)) return
+    const landing = jump && result.rows[jump.offset - offset]
+    if (jump && landing?.oid !== jump.oid) throw 'git_history_changed'
+
+    const before = mode === 'newer'
+    const after = mode === 'older'
+    const previousStart = pageStart.value
+    const head = before ? previousStart - offset : 0
+    if (before && (head <= 0 || result.rows.length < head)
+      || after && offset !== previousStart + rows.value.length) throw 'git_history_changed'
+
+    const joinedRows = before ? [...result.rows.slice(0, head), ...rows.value]
+      : after ? [...rows.value, ...result.rows] : result.rows
+    const joinedGraph = before ? [...result.graph.slice(0, head), ...graphRows.value]
+      : after ? [...graphRows.value, ...result.graph] : result.graph
+    const joinedStart = after ? previousStart : offset
+    // At capacity free space at the opposite end. The first discarded graph row supplies the tail.
+    const from = after ? Math.max(0, joinedRows.length - MAX_HISTORY_ROWS) : 0
+    const to = Math.min(joinedRows.length, from + MAX_HISTORY_ROWS)
+    const start = joinedStart + from
+    const previousTop = list.value?.scrollTop ?? scroll.value
+
     snapshot = result.stamp
-    if (replace) {
-      rows.value = []
-      graphRows.value = []
-      graph = createGraph()
-      pageStart.value = offset
-      if (list.value) list.value.scrollTop = 0
-      scroll.value = 0
-    }
-    rows.value = [...rows.value, ...result.rows]
-    pathLimited.value = result.pathLimited
-    // Git's verified edges follow the display order, including a child whose timestamp is older than its parent.
-    graphRows.value = [...graphRows.value, ...result.graph.map((links, index) => graph.append(result.rows[index]!.oid, links))]
+    pageStart.value = start
+    rows.value = joinedRows.slice(from, to)
+    graphRows.value = joinedGraph.slice(from, to)
+    graphTail.value = joinedGraph[to]?.incoming ?? (before ? graphTail.value : result.graphTail)
     references.value = result.references
-    nextPage.value = result.next
-    if (replace && !positionalHint.value && !rows.value.some(row => row.oid === selected.value)) {
+    pathLimited.value = result.pathLimited
+    nextPage.value = to < joinedRows.length ? joinedStart + to : before ? nextPage.value : result.next
+
+    if (jump && landing) {
+      void revealGraphCommit(landing, jump.offset)
+      return
+    }
+    if (mode === 'reset' && !positionalHint.value && !rows.value.some(row => row.oid === selected.value)) {
       if (rows.value[0]) void selectRow(rows.value[0])
       else {
         ++detailRequest
@@ -345,15 +436,23 @@ async function loadPage(offset: number, replace: boolean) {
         loadingDetail.value = false
       }
     }
-    if (selected.value) {
-      const index = rows.value.findIndex(row => row.oid === selected.value)
-      if (replace && index >= 0 && list.value) list.value.scrollTop = index * ROW_HEIGHT
-      if (index >= 0 && selectionPath.value === null) selectionPath.value = rows.value[index]?.filePath ?? null
+    const selectedIndex = rows.value.findIndex(row => row.oid === selected.value)
+    if (selectedIndex >= 0 && selectionPath.value === null) selectionPath.value = rows.value[selectedIndex]?.filePath ?? null
+
+    // Preserve the visible commit's pixel position when records are added above it or evicted.
+    const wantedTop = before || after ? previousTop + (previousStart - start) * ROW_HEIGHT
+      : mode === 'reset' ? Math.max(0, selectedIndex) * ROW_HEIGHT : 0
+    const top = Math.max(0, Math.min(wantedTop, rows.value.length * ROW_HEIGHT - viewport.value))
+    scroll.value = top
+    await nextTick()
+    if (id === logRequest && list.value) {
+      list.value.scrollTop = top
+      scroll.value = list.value.scrollTop
     }
   } catch (error) {
     if (id === logRequest) {
       failure.value = historyError(error)
-      if (String(error) === 'git_history_changed' && !replace) queueReload()
+      if (String(error) === 'git_history_changed' && (mode === 'newer' || mode === 'older') && !jump) queueReload()
     }
   } finally {
     if (id === logRequest) loading.value = false
@@ -369,7 +468,7 @@ function queueReload() {
   if (!props.opened) { reloadOnOpen = true; return }
   queryTimer = setTimeout(() => {
     queryTimer = undefined
-    void loadPage(0, true)
+    void loadPage(0, 'reset')
   }, 150)
 }
 
@@ -457,27 +556,85 @@ async function copyHash(oid = selected.value) {
   catch { detailFailure.value = '无法访问剪贴板。' }
 }
 
-/** Moves the list when a page boundary is reached. The next segment starts with a fresh graph frontier. */
+/** Appends the next older page in the current history when a read can start. Returns nothing. */
 function loadNext() {
   const offset = nextPage.value
   if (queryTimer || loading.value || offset === null) return
-  void loadPage(offset, rows.value.length >= 8192)
+  void loadPage(offset, 'older')
 }
 
-/** Jumps to a 1-based record offset for deep history without holding every intervening commit. */
+/** Prepends newer commits when the loaded range starts partway through history. Returns nothing. */
+function loadPrevious() {
+  if (queryTimer || loading.value || !snapshot || !pageStart.value) return
+  void loadPage(Math.max(0, pageStart.value - HISTORY_PAGE_SIZE), 'newer')
+}
+
+/** Jumps to the entered 1-based record number, scrolling locally or fetching its window. */
 function gotoRow() {
   const target = rowNumber.value
   if (!target || !Number.isSafeInteger(target) || target < 1) return
   const index = target - pageStart.value - 1
   if (index >= 0 && index < rows.value.length && list.value) list.value.scrollTop = index * ROW_HEIGHT
-  else void loadPage(target - 1, true)
+  else void loadPage(target - 1, 'seek')
 }
 
-/** Synchronizes the visible rows with the canvas and preloads only near the current page boundary. */
+/** Returns a readable destination label for an arrow, using the subject when the target row is loaded. */
+function graphArrowLabel(target: GraphArrow) {
+  const commit = rows.value[target.offset - pageStart.value]
+  const name = commit?.oid === target.oid ? commit.subject + ' · ' : ''
+  return '跳转到提交 ' + name + target.oid.slice(0, 9)
+}
+
+/**
+ * Brings the exact commit at its absolute history offset into view, selects it and transfers focus.
+ * Resolves after the virtualized list updates. The local index can change if a page joined meanwhile.
+ */
+async function revealGraphCommit(row: Commit, offset: number) {
+  void selectRow(row)
+  await nextTick()
+  const index = offset - pageStart.value
+  if (!list.value || !props.opened || selected.value !== row.oid || rows.value[index]?.oid !== row.oid) return
+  list.value.scrollTop = index * ROW_HEIGHT - (viewport.value - ROW_HEIGHT) / 2
+  scroll.value = list.value.scrollTop
+  await nextTick()
+  if (props.opened && selected.value === row.oid) {
+    list.value?.querySelector<HTMLElement>('[data-commit="' + CSS.escape(row.oid) + '"]')?.focus({ preventScroll: true })
+  }
+}
+
+/** Reveals the arrow's exact target, extending nearby pages or seeking a distant window. */
+function jumpGraphArrow(target: GraphArrow, key?: KeyboardEvent) {
+  if (key?.repeat || queryTimer || !snapshot || !props.opened) return
+  const index = target.offset - pageStart.value
+  const row = rows.value[index]
+  if (row?.oid === target.oid) {
+    void revealGraphCommit(row, target.offset)
+    return
+  }
+  const next = nextPage.value
+  if (next !== null && target.offset >= next && target.offset < next + HISTORY_PAGE_SIZE) {
+    void loadPage(next, 'older', target)
+  } else if (index < 0 && index >= -HISTORY_PAGE_SIZE) {
+    void loadPage(Math.max(0, pageStart.value - HISTORY_PAGE_SIZE), 'newer', target)
+  } else {
+    // Include newer context immediately and leave earlier pages reachable by scrolling up.
+    void loadPage(Math.max(0, target.offset - HISTORY_PAGE_SIZE / 2), 'seek', target)
+  }
+}
+
+/** Keeps the graph in sync and prefetches commits at the edge the user is moving toward. */
 function scrolled() {
   if (!list.value) return
+  const previousTop = scroll.value
   scroll.value = list.value.scrollTop
-  if (scroll.value + viewport.value + ROW_HEIGHT * 8 >= rows.value.length * ROW_HEIGHT) loadNext()
+  const preload = ROW_HEIGHT * 8
+  if (scroll.value < previousTop && scroll.value <= preload) loadPrevious()
+  if (scroll.value > previousTop && scroll.value + viewport.value + preload >= rows.value.length * ROW_HEIGHT) loadNext()
+}
+
+/** Handles upward wheel input already clamped at the top, where no scroll event is fired. */
+function wheelHistory(event: WheelEvent) {
+  if (event.deltaY < 0 && list.value?.scrollTop === 0) loadPrevious()
 }
 
 /** Paints the overscanned rows into their own scrolling layer. Palette reads happen on theme changes. */
@@ -485,10 +642,10 @@ function paintGraph() {
   if (!canvas.value) return
   if (!palette.length) {
     const style = getComputedStyle(canvas.value)
-    palette = ['--accent', '--warning', '--text', '--success', '--muted']
+    palette = ['--accent', '--warning', '--syntax-type', '--success', '--muted']
       .map(token => style.getPropertyValue(token).trim()).filter(Boolean)
   }
-  drawGraph(canvas.value, visibleGraph.value, canvasWidth.value, visible.value.length * ROW_HEIGHT, palette)
+  drawGraph(canvas.value, visibleGraph.value, visibleGraphTail.value, canvasWidth.value, visible.value.length * ROW_HEIGHT, palette)
 }
 
 /** Applies a file-history or Blame jump target, keeping the complete object ID selected. */
@@ -499,7 +656,7 @@ function applyTarget() {
   detailRequest++
   cancelHistory('detail', 'compare')
   if (target.oid) {
-    reference.value = 'all'
+    selectedRef.value = reference.value = 'all'
     search.value = target.oid
     fileFilter.value = ''
     follow.value = false
@@ -511,7 +668,7 @@ function applyTarget() {
     detail.value = undefined
     compared.value = undefined
     fileFilter.value = target.path
-    reference.value = 'HEAD'
+    selectedRef.value = reference.value = 'HEAD'
     follow.value = true
     search.value = ''
     positionalHint.value = ''
@@ -526,7 +683,7 @@ function applyNavigation() {
   if ('reference' in target) {
     clearFilters()
     excludedRef.value = target.exclude
-    reference.value = target.reference
+    selectedRef.value = reference.value = target.reference
     compactPane.value = 'log'
     queueReload()
   } else {
@@ -573,18 +730,19 @@ watch(() => props.repo, () => {
   right.value = null
   rows.value = []
   graphRows.value = []
+  graphTail.value = []
   references.value = undefined
+  pageStart.value = 0
   nextPage.value = null
   clearFilters()
-  excludedRef.value = undefined
-  reference.value = 'all'
+  clearReference()
   applyTarget()
   queueReload()
 })
 watch(() => props.target?.nonce, applyTarget)
 watch(() => props.navigation?.nonce, applyNavigation)
 watch(() => props.paletteVersion, () => { palette = [] }, { flush: 'sync' })
-watch([canvas, visibleGraph, canvasWidth, () => props.paletteVersion], paintGraph, { flush: 'post' })
+watch([canvas, visibleGraph, visibleGraphTail, canvasWidth, () => props.paletteVersion], paintGraph, { flush: 'post' })
 onMounted(async () => {
   await nextTick()
   observer = new ResizeObserver(() => {
@@ -600,7 +758,7 @@ onMounted(async () => {
   if (props.target) applyTarget()
   else if (props.navigation && 'reference' in props.navigation) applyNavigation()
   else {
-    void loadPage(0, true)
+    void loadPage(0, 'reset')
     if (props.navigation) applyNavigation()
   }
 })
@@ -623,20 +781,13 @@ onBeforeUnmount(() => {
         <NButton size="small" quaternary :aria-pressed="!activityVisible" @click="activityVisible = false">提交记录</NButton>
         <NButton size="small" quaternary :aria-pressed="activityVisible" @click="activityVisible = true">操作日志</NButton>
       </div>
-      <div class="history-query">
-        <NSelect :value="reference" size="small" :options="referenceOptions" filterable aria-label="历史引用"
-          @update:value="value => { excludedRef = undefined; reference = value }" />
-        <NInput v-model:value="search" size="small" clearable placeholder="搜索提交" aria-label="搜索提交">
-          <template #prefix><NIcon :component="Search" /></template>
-        </NInput>
-      </div>
       <div class="history-commands">
         <NButton size="tiny" quaternary :aria-pressed="filtersShown" aria-label="筛选" title="筛选" @click="filtersShown = !filtersShown"><NIcon :component="SlidersHorizontal" />{{ filterCount || '' }}</NButton>
         <NDropdown trigger="click" :options="[{ label: '比较版本', key: 'compare' }, { label: '刷新历史', key: 'refresh' }]"
           @select="key => key === 'compare' ? (compareControls = !compareControls) : queueReload()">
           <NButton size="tiny" quaternary aria-label="更多历史操作">⋯</NButton>
         </NDropdown>
-        <NButton v-if="positionalHint || fileFilter || excludedRef" size="tiny" quaternary @click="clearAttributionFilter">返回完整历史</NButton>
+        <NButton v-if="positionalHint || fileFilter" size="tiny" quaternary @click="clearAttributionFilter">返回完整历史</NButton>
         <NButton size="tiny" quaternary class="history-back" @click="emit('back')">返回当前文件</NButton>
         <slot name="window-actions" />
         <NButton size="tiny" quaternary aria-label="关闭历史" @click="emit('close')"><NIcon :component="X" /></NButton>
@@ -660,7 +811,6 @@ onBeforeUnmount(() => {
       <NCheckbox v-model:checked="mergeBase" size="small">以共同祖先为左侧</NCheckbox>
       <NButton size="tiny" :disabled="!left || !right" @click="compare">比较</NButton>
     </div>
-    <div v-if="excludedRef" class="history-toolbar side-note">比较 {{ reference }} 与 {{ excludedRef }}，显示前者独有的提交</div>
     <NAlert v-if="failure" type="warning">
       {{ failure }} <NButton size="tiny" quaternary @click="queueReload">重新读取</NButton>
     </NAlert>
@@ -685,31 +835,48 @@ onBeforeUnmount(() => {
         <!-- Checkout and refs can arrive separately; skip transitions for branches missing from the current tree. -->
         <NTree v-if="references" v-model:expanded-keys="expandedRefs" :animated="false" block-line expand-on-click
           :indent="14" :theme-overrides="referenceTreeTheme" :data="referenceTree" :pattern="refSearch.trim()"
-          :filter="filterTree" :selected-keys="[reference]" :node-props="refNodeProps" :render-label="renderReference"
-          :render-prefix="renderReferenceIcon" @update:selected-keys="selectReference" />
+          :filter="filterTree" :selected-keys="[selectedRef]" :node-props="refNodeProps" :render-label="renderReference"
+          :render-prefix="renderReferenceIcon" :override-default-node-click-behavior="referenceClickBehavior"
+          @update:selected-keys="keys => { if (typeof keys[0] === 'string') selectedRef = keys[0] }"
+          @keydown.enter.capture="activatePendingReference" />
         <span v-else-if="loading" class="side-note" role="status">正在读取分支与标签…</span>
       </aside>
       <div class="history-list-region" :style="{ '--graph-width': DEFAULT_GRAPH_WIDTH + 'px' }">
+        <!-- Keep the search at the time column origin across wide and compact history layouts. -->
+        <div class="history-query">
+          <NInput v-model:value="search" size="small" clearable placeholder="搜索提交" aria-label="搜索提交">
+            <template #prefix><NIcon :component="Search" /></template>
+          </NInput>
+          <NTag v-if="reference !== 'all'" size="small" closable class="history-active-ref" @close="clearReference">
+            <template #icon><NIcon :component="reference.startsWith('refs/tags/') ? Tag : GitBranch" /></template>
+            <span class="file-name" :title="excludedRef ? reference + ' · 排除 ' + excludedRef : reference">{{ activeReferenceLabel }}</span>
+          </NTag>
+        </div>
         <div ref="columnHeaders" class="history-labels">
-          <span class="history-fixed-column" aria-label="提交时间，从新到旧">提交时间 ↓</span><span>拓扑</span><span>提交说明</span>
+          <span class="history-fixed-column" aria-label="提交时间，从新到旧">提交时间 ↓</span><span aria-hidden="true" /><span>提交说明</span>
           <span class="history-fixed-column">作者</span><span class="history-fixed-column">编号</span>
         </div>
         <div class="history-list-frame">
-          <div ref="list" class="history-scroll" tabindex="0" aria-label="提交列表" @scroll="scrolled">
+          <div ref="list" class="history-scroll" tabindex="0" aria-label="提交列表" @scroll="scrolled" @wheel.passive="wheelHistory">
             <div v-if="rows.length" :style="{ height: rows.length * ROW_HEIGHT + 'px' }">
               <div :style="{ transform: 'translateY(' + visibleStart * ROW_HEIGHT + 'px)' }">
                 <div v-for="(row, index) in visible" :key="row.oid" role="button" tabindex="0" class="history-row"
-                  :data-commit="row.oid" :aria-pressed="row.oid === selected"
+                  :data-commit="row.oid" :data-merge="row.parents.length > 1 || undefined" :aria-pressed="row.oid === selected"
                   :style="{ height: ROW_HEIGHT + 'px', '--graph-width': (visibleGraphWidths[index] ?? DEFAULT_GRAPH_WIDTH) + 'px' }"
                   @click="selectRow(row)" @keydown.enter.self="selectRow(row)" @keydown.space.self.prevent="selectRow(row)"
                   @contextmenu.prevent="showCommitMenu($event, row)">
                   <time :datetime="row.date">{{ logTime(row.date) }}</time>
                   <span aria-hidden="true" />
                   <span class="history-subject">
+                    <!-- Keep the icon and exact count visible when the reference name is truncated. -->
+                    <span v-for="badge in referenceBadges.get(row.oid)" :key="badge.kind"
+                      class="history-ref" :style="{ '--history-ref-digits': badge.count > 1 ? String(badge.count).length : 0 }"
+                      role="img" :aria-label="badge.names" :title="badge.names">
+                      <NIcon :component="badge.icon" aria-hidden="true" />
+                      <span v-if="badge.count > 1" class="history-ref-count">{{ badge.count }}</span>
+                      <span class="file-name">{{ badge.text }}</span>
+                    </span>
                     <span class="file-name">{{ row.subject }}</span>
-                    <small v-if="decorations.has(row.oid)" class="history-ref">
-                      {{ decorations.get(row.oid)?.map(item => item.name.replace(/^refs\/(heads|remotes|tags)\//, '')).join(' · ') }}
-                    </small>
                   </span>
                   <span>{{ row.author }}</span>
                   <button class="history-hash" type="button" aria-label="复制提交编号" @click.stop="copyHash(row.oid)">{{ row.oid.slice(0, 9) }}</button>
@@ -717,6 +884,13 @@ onBeforeUnmount(() => {
                 <!-- The graph and rows share a scroll layer, so they move together between paints. -->
                 <canvas ref="canvas" class="history-canvas"
                   :style="{ width: canvasWidth + 'px', height: visible.length * ROW_HEIGHT + 'px' }" aria-hidden="true" />
+                <!-- Each visible arrow shares the Canvas coordinates and is keyboard and pointer accessible. -->
+                <NButton v-for="arrow in visibleArrows" :key="arrow.key"
+                  text class="history-arrow-hit" :style="{ '--arrow-x': arrow.x + 'px', top: arrow.y + 'px' }"
+                  :title="graphArrowLabel(arrow.target)" :aria-label="graphArrowLabel(arrow.target)"
+                  :data-target-commit="arrow.target.oid" @click="jumpGraphArrow(arrow.target)"
+                  @keydown.enter.prevent="jumpGraphArrow(arrow.target, $event)"
+                  @keydown.space.prevent="jumpGraphArrow(arrow.target, $event)" />
               </div>
             </div>
             <div v-else-if="loading" class="history-skeleton" role="status" aria-label="正在读取提交">
@@ -728,6 +902,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="history-toolbar history-footer">
           <span>{{ rows.length ? (pageStart + 1) + '–' + (pageStart + rows.length) : '0' }}</span>
+          <NButton v-if="pageStart > 0" size="tiny" quaternary :disabled="loading" @click="loadPrevious">加载较新</NButton>
           <NButton size="tiny" quaternary :disabled="nextPage === null || loading" @click="loadNext">{{ failure ? '重试' : '加载更多' }}</NButton>
           <NInputNumber v-model:value="rowNumber" size="tiny" :min="1" :show-button="false" placeholder="记录序号" />
           <NButton size="tiny" quaternary :disabled="!rowNumber || loading" @click="gotoRow">跳转</NButton>

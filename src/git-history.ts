@@ -11,15 +11,27 @@ export interface Commit {
   subject: string
   filePath: string | null
 }
-/** Real graph edges oriented toward rows that appear later in the displayed order. */
-export interface GraphLinks { following: string[]; omittedParent: boolean }
+/** The opposite end of a clipped edge in the exact time-ordered history snapshot. */
+export interface GraphArrow { direction: 'up' | 'down'; offset: number; oid: string }
+/** One real connection between lane centers on adjacent display rows. */
+export interface GraphLine { from: number; to: number; color: number; arrow?: GraphArrow }
+/** The native Git layout for a row, with the width and clipping information needed by the Canvas. */
+export interface GraphRow {
+  lane: number
+  color: number
+  incoming: GraphLine[]
+  outgoingLane: number
+  straightExit: boolean
+  omittedParent: boolean
+}
 export interface HistoryReference { name: string; oid: string; symbolic: string | null }
 export interface HistoryPage {
   rows: Commit[]
   references: HistoryReference[]
   stamp: string
   next: number | null
-  graph: GraphLinks[]
+  graph: GraphRow[]
+  graphTail: GraphLine[]
   pathLimited: boolean
 }
 export interface HistoryFilter {

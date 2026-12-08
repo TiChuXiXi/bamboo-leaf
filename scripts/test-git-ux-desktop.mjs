@@ -125,6 +125,8 @@ async function historyBaseline(page, data) {
   const graph = await git(data.local, 'log', '--all', '--graph', '--decorate', '--oneline', '--topo-order')
   assert.equal((await git(data.local, 'show', '-s', '--format=%P', data.merge)).split(' ').length, 3)
   await select(page, 'button[aria-label="Git 历史"]')
+  // The wide graph fixture inspects all rows together, so give its viewport the full dock height.
+  if (phase === 'compact-history') await click(page, '最大化')
   await until('same worktree history', async () => (await visibleCommits(page)).length === expected.length)
   assert.deepEqual(await visibleCommits(page), expected)
   if (phase !== 'g0') {
@@ -562,7 +564,29 @@ async function verifyLineCommit(page, data) {
   console.log('PASS complete inline commit, horizontal scroll, centered label, blank line, dark selection and Alt-click')
 }
 
-/** Checks the new dock, live branch tree, intersecting filters and narrow-window geometry. */
+/**
+ * Moves the WebView pointer onto the given reference selector and optionally clicks it one or two times.
+ * Resolves after dispatching native pointer input, leaving the pointer on the reference.
+ */
+async function pointAtReference(page, selector, clicks = 0) {
+  const point = await until(selector + ' under pointer', () => page.evaluate(`(() => {
+    const node = document.querySelector(${JSON.stringify(selector)})
+    if (!node) return false
+    node.scrollIntoView({ block: 'nearest' })
+    const box = node.querySelector('.file-name').getBoundingClientRect()
+    const x = Math.round(box.left + Math.min(box.width / 2, 24))
+    const y = Math.round(box.top + box.height / 2)
+    return node.contains(document.elementFromPoint(x, y)) && { x, y }
+  })()`))
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  for (let clickCount = 1; clickCount <= clicks; clickCount++) {
+    const press = { ...point, button: 'left', clickCount }
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...press })
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...press })
+  }
+}
+
+/** Verifies the dock, real branch and tag filters, and responsive commit geometry for the fixture. */
 async function verifyHistory(page, data) {
   assert.equal(await page.evaluate("document.querySelector('.editor-tab.active')?.innerText.includes('notes.txt')"), true)
   assert.equal(await page.evaluate(`(() => {
@@ -592,9 +616,56 @@ async function verifyHistory(page, data) {
   await capture(page, 'history-filters')
   await click(page, '清除筛选')
   await until('cleared filters', async () => (await visibleCommits(page)).length === 5)
+  const branch = '.history-refs [data-history-ref="refs/heads/feature/editor"]'
+  const tag = '.history-refs [data-history-ref="refs/tags/v1.0"]'
+  const search = 'input[placeholder="搜索提交"]'
+  const chip = '.history-active-ref'
+  const closeChip = chip + ' button'
+  const all = await visibleCommits(page)
+  assert.equal(await page.evaluate('!!document.querySelector(".history-query .n-select, .history-active-ref")'), false)
+  assert.ok(await page.evaluate(`(() => {
+    const search = document.querySelector('.history-query .n-input').getBoundingClientRect()
+    const time = document.querySelector('.history-labels .history-fixed-column')
+    return Math.abs(search.left - time.getBoundingClientRect().left - parseFloat(getComputedStyle(time).paddingLeft)) < 1
+  })()`), 'search aligns with the text of the time header')
   await input(page, 'input[placeholder="搜索分支或标签"]', 'feature/editor')
-  await click(page, 'editor', '.history-refs .n-tree-node-content__text')
-  await until('branch scoped log', async () => (await visibleCommits(page)).length === 2)
+  const hover = await until('branch appears in the tree', () => page.evaluate(`(() => {
+    const row = document.querySelector(${JSON.stringify(branch)})
+    return row && { rest: getComputedStyle(row).backgroundColor, fill: getComputedStyle(row).getPropertyValue('--n-node-color-hover').trim() }
+  })()`))
+  await pointAtReference(page, branch)
+  const hoverColor = await page.evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(branch)})).backgroundColor`)
+  assert.notEqual(hoverColor, hover.rest)
+  assert.match(hover.fill, /21%/)
+  await pointAtReference(page, branch, 1)
+  await until('branch selected in tree', () => page.evaluate(`document.querySelector(${JSON.stringify(branch)}).classList.contains('n-tree-node--selected')`))
+  await page.evaluate('new Promise(resolve => setTimeout(resolve, 320))')
+  assert.deepEqual(await visibleCommits(page), all, 'single click keeps the same Git query')
+  assert.equal(await page.evaluate(`!!document.querySelector(${JSON.stringify(chip)})`), false)
+  await pointAtReference(page, branch, 2)
+  const branchIds = (await git(data.local, 'log', '--format=%H', 'refs/heads/feature/editor')).split(/\r?\n/)
+  await until('branch scoped log', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify(branchIds))
+  await until('branch filter tag', () => page.evaluate(`document.querySelector(${JSON.stringify(chip)})?.innerText.includes('feature/editor')`))
+  const refBadge = await page.evaluate(`(() => {
+    const badge = document.querySelector('.history-row[data-commit="${branchIds[0]}"] .history-ref')
+    return { label: badge?.getAttribute('aria-label'), count: badge?.querySelector('.history-ref-count')?.textContent,
+      multi: !!badge?.querySelector('svg.lucide-tags') }
+  })()`)
+  assert.deepEqual(refBadge, { label: '2 个分支：refs/heads/feature/editor · refs/remotes/origin/feature/editor', count: '2', multi: true })
+  await capture(page, 'history-branch-filter')
+  // Clearing scope preserves the independent commit search.
+  await input(page, search, 'Add feature documentation')
+  await until('branch and text intersect', async () => (await visibleCommits(page)).length === 1)
+  await select(page, closeChip)
+  assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(search)}).value`), 'Add feature documentation')
+  await input(page, search, '')
+  await until('reference filter cleared', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify(all))
+  await input(page, 'input[placeholder="搜索分支或标签"]', 'v1.0')
+  await pointAtReference(page, tag, 2)
+  await until('tag scoped log', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify([data.root]))
+  await until('tag badge and filter tag', () => page.evaluate(`document.querySelector(${JSON.stringify(chip)})?.innerText.includes('v1.0') && !!document.querySelector('.history-ref svg.lucide-tag')`))
+  await select(page, closeChip)
+  await until('all refs restored after clearing tag', async () => JSON.stringify(await visibleCommits(page)) === JSON.stringify(all))
   assert.equal(await git(data.local, 'branch', '--show-current'), 'main')
   await page.send('Emulation.setDeviceMetricsOverride', { width: 720, height: 680, deviceScaleFactor: 1, mobile: false })
   await until('narrow history navigation', () => page.evaluate('!!document.querySelector(".history-compact-nav")?.getClientRects().length'))
@@ -1099,7 +1170,11 @@ async function addWideHistory(data) {
   assert.equal((await git(local, 'show', '-s', '--format=%P', merge)).split(' ').length, 5)
   await writeFile(join(local, 'main-lane.txt'), 'after the wide merge\n')
   await gitAt(local, '2026-12-06T11:00:00+08:00', 'commit', '-qm', 'Linear newest row', '--', 'main-lane.txt')
-  return { current, merge, head: await git(local, 'rev-parse', 'HEAD') }
+  const head = await git(local, 'rev-parse', 'HEAD')
+  const longRef = 'layout/01-' + 'long-reference-name-'.repeat(6) + 'fixture'
+  await git(local, 'branch', longRef, head)
+  await git(local, 'branch', 'layout/02-second-reference-for-the-same-commit', head)
+  return { current, merge, head, longRef }
 }
 
 /** Checks the live reference marker and the measured subject spacing without changing Git from the UI. */
@@ -1130,23 +1205,59 @@ async function verifyCompactHistory(page, data, expected) {
     const subject = row.querySelector('.history-subject').getBoundingClientRect()
     return { oid: row.dataset.commit, gap: subject.left - time.right, hash: row.querySelector('.history-hash').getBoundingClientRect().left }
   })`)
-  assert.equal(layout.find(row => row.oid === expected.head)?.gap, 36)
-  assert.equal(layout.find(row => row.oid === expected.merge)?.gap, 60)
-  assert.ok(layout.every(row => row.gap >= 36 && row.hash === layout[0].hash))
+  // The measured grid keeps three 17 px lanes by default and expands to five for this real merge.
+  assert.equal(layout.find(row => row.oid === expected.head)?.gap, 51)
+  assert.equal(layout.find(row => row.oid === expected.merge)?.gap, 85)
+  assert.ok(layout.every(row => row.gap >= 51 && row.hash === layout[0].hash))
+  const branchBadge = await page.evaluate(`(() => {
+    const badge = document.querySelector('.history-row[data-commit="${expected.head}"] .history-ref')
+    const title = badge.querySelector('.file-name')
+    const count = badge.querySelector('.history-ref-count')
+    return { shortened: title.scrollWidth > title.clientWidth, label: badge.title, number: count.textContent,
+      countVisible: count.getBoundingClientRect().right <= badge.getBoundingClientRect().right }
+  })()`)
+  assert.ok(branchBadge.shortened, 'the long branch name is ellipsized')
+  assert.ok(branchBadge.label.includes('refs/heads/' + expected.longRef))
+  assert.equal(branchBadge.number, '3')
+  assert.equal(branchBadge.countVisible, true)
   await capture(page, 'three-and-five-lanes')
 
+  // Change the fixture profile to dark and validate visible graph pixels at 150% device scale.
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1660, height: 960, deviceScaleFactor: 1.5, mobile: false })
+  await select(page, 'button[aria-label="工作台设置"]')
+  await click(page, '深色', '.theme-card')
+  await click(page, '保存设置', '.appearance-footer button')
+  await until('dark high-DPI history graph', () => page.evaluate(`(() => {
+    if (document.querySelector('.appearance-dialog')) return false
+    const canvas = document.querySelector('.history-canvas')
+    const accent = getComputedStyle(canvas).getPropertyValue('--accent').trim()
+    const width = canvas.getBoundingClientRect().width
+    return accent === '#6edcc5' && canvas.width === Math.round(width * 1.5)
+      && canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data.some((value, index) => index % 4 === 3 && value)
+  })()`))
+  await capture(page, 'three-and-five-lanes-dark')
+
   await input(page, 'input[placeholder="搜索分支或标签"]', 'feature/editor')
-  await click(page, 'editor', '.history-refs .n-tree-node-content__text')
+  await pointAtReference(page, '.history-refs [data-history-ref="refs/heads/feature/editor"]', 2)
   await until('search can still filter by branch', async () => (await visibleCommits(page)).length === 2)
   assert.equal(await git(data.local, 'branch', '--show-current'), expected.current)
   await select(page, 'button[aria-label="定位当前分支"]')
+  const currentRef = '.history-refs [aria-current="true"]'
+  await until('current branch is selected without filtering', () => page.evaluate(`document.querySelector(${JSON.stringify(currentRef)})?.classList.contains('n-tree-node--selected')
+    && document.querySelector('.history-active-ref')?.innerText.includes('feature/editor')`))
+  await pointAtReference(page, currentRef, 2)
   await until('current branch can still scope the log', async () => (await visibleCommits(page)).includes(expected.head))
-  await verifyQuietHover(page, '.history-refs [aria-current="true"] .file-name')
+  await verifyQuietHover(page, currentRef + ' .file-name')
   await git(data.local, 'switch', '--detach', 'HEAD')
   await select(page, 'button[aria-label="定位当前提交"]')
-  await until('detached HEAD can still scope the log', () => page.evaluate(`!document.querySelector('.history-refs [aria-current="true"]')
-    && document.querySelector('.history-query [aria-label="历史引用"]').innerText.includes('当前 HEAD')`))
-  console.log(JSON.stringify({ compactRowHeight: current.rowHeight, graphWidths: [36, 60], currentBranch: expected.current, detachedHead: true }))
+  const head = '.history-refs [data-history-ref="HEAD"]'
+  // Move keyboard focus to the HEAD leaf and activate it using the tree's Enter path.
+  await pointAtReference(page, head, 1)
+  await page.evaluate('document.querySelector(".history-refs .n-tree").focus()')
+  await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+  await until('detached HEAD can still scope the log', () => page.evaluate(`document.querySelector('.history-active-ref')?.innerText.includes('当前 HEAD')`))
+  console.log(JSON.stringify({ compactRowHeight: current.rowHeight, graphWidths: [51, 85], currentBranch: expected.current, detachedHead: true }))
 }
 
 /** Checks live ref counts when a new current branch appears before its folder is in the displayed tree. */

@@ -287,15 +287,15 @@ button { font: inherit; }
 /* Give the header and rows the same narrow-layout breakpoints. */
 .history-list-region { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; container-type: inline-size; }
 .history-labels, .history-row { display: grid; grid-template-columns: var(--graph-width) minmax(0, 1fr) minmax(43px, 18%) 96px 88px; align-items: center; min-width: 0; }
-.history-labels { height: 24px; flex: none; color: var(--muted); border-bottom: 1px solid var(--border); }
+.history-labels { height: 24px; flex: none; color: var(--muted); border-bottom: 1px solid var(--border); overflow: hidden; scrollbar-gutter: stable; }
 .history-labels > *, .history-row > * { padding-inline: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history-list-frame { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.history-scroll { height: 100%; overflow: auto; }
+/* The virtual list owns scroll position when an arrow transfers focus to another row. */
+.history-scroll { height: 100%; overflow: auto; overflow-anchor: none; }
 .history-canvas { position: absolute; inset: 0 auto auto 0; pointer-events: none; }
 .history-row { text-align: left; width: 100%; border: 0; padding: 0; color: var(--text); background: transparent; font: inherit; cursor: pointer; }
-.history-row:hover, .history-row[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
+.history-row:hover { background: color-mix(in srgb, var(--accent) 10%, var(--editor)); }
 .history-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-.history-ref { color: var(--accent); border: 1px solid var(--border); padding: 0 3px; margin-inline-end: 4px; }
 .history-footer { border-top: 1px solid var(--border); font-size: 11px; }
 .history-footer .n-input-number { width: 86px; }
 .history-details { min-width: 0; overflow: auto; border-left: 1px solid var(--border); padding: 6px 8px; background: var(--editor); }
@@ -526,10 +526,12 @@ button { font: inherit; }
 .history-view-tabs, .history-commands, .history-query { display: flex; align-items: center; gap: 5px; }
 .history-view-tabs .n-button { border-radius: 0; }
 .history-view-tabs .n-button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
-.history-query { flex: 1 1 260px; min-width: min(100%, 190px); justify-content: end; }
-.history-query > .n-select { min-width: 92px; max-width: 155px; }
-.history-query > .n-input { min-width: 86px; max-width: 225px; }
-.history-commands { flex-wrap: wrap; }
+.history-query { flex: none; min-width: 0; min-height: 36px; padding-inline: 4px; background: var(--panel); }
+.history-query > .n-input { flex: 0 1 220px; min-width: min(120px, 100%); }
+.history-active-ref.n-tag { min-width: 0; max-width: 55%; color: var(--accent); background: var(--selected); }
+.history-active-ref .n-tag__content { min-width: 0; overflow: hidden; }
+.history-active-ref .file-name { display: block; }
+.history-commands { flex-wrap: wrap; margin-inline-start: auto; }
 .history-content { grid-template-columns: minmax(135px, 17%) minmax(0, 1fr) minmax(240px, 29%); background: var(--editor); }
 .history-refs, .history-activity { min-height: 0; min-width: 0; overflow: auto; padding: 5px 9px; }
 .history-refs { border-inline-end: 1px solid var(--border); background: var(--panel); padding: 4px 7px; }
@@ -538,7 +540,6 @@ button { font: inherit; }
 .history-refs .n-button__icon { color: var(--accent); }
 .history-refs .n-button__content { display: block; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 .history-labels { background: var(--panel); font-size: 12px; }
-.history-ref { border-radius: 4px; background: var(--selected); }
 .history-details { padding: 11px 13px; }
 .history-detail-heading strong { font-size: 16px; line-height: 1.3; }
 .history-meta { margin-top: 8px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 9px; font-size: 12px; }
@@ -828,10 +829,7 @@ button { font: inherit; }
   border-radius: 9px; color: var(--text); background: color-mix(in srgb, var(--border) 66%, var(--panel)); font-size: 11px;
 }
 .history-list-region .history-labels { height: 28px; font-weight: 650; color: var(--text); }
-.history-row { border-block-end: 1px solid color-mix(in srgb, var(--border) 47%, transparent); }
 .history-row[aria-pressed="true"] { background: var(--selected); }
-.history-row code { color: var(--muted); }
-.history-ref { display: inline-block; max-width: 43%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; font-weight: 650; }
 .history-detail-heading strong { font-weight: 750; }
 .history-meta { display: flex; flex-wrap: wrap; gap: 4px 11px; color: var(--muted); }
 .history-meta > span { display: flex; align-items: center; min-width: 0; gap: 4px; }
@@ -920,15 +918,32 @@ button { font: inherit; }
 .history-list-region { --history-time: 129px; }
 .history-labels, .history-row { grid-template-columns: var(--history-time) var(--graph-width) minmax(0, 1fr) minmax(52px, 13%) 76px; }
 .history-canvas { inset-inline-start: var(--history-time); }
+/* The Canvas supplies the glyph. The transparent control covers only the arrow and its stem. */
+.history-arrow-hit.n-button {
+  position: absolute; inset-inline-start: calc(var(--history-time) + var(--arrow-x));
+  z-index: 1; width: 15px; height: 15px; transform: translate(-50%, -50%);
+}
+.history-arrow-hit.n-button:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.history-arrow-hit.n-button:focus-visible { outline: 1px solid var(--accent); }
 .history-scroll > div { min-width: 0; }
+.history-row time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.history-row[data-merge] .history-subject > .file-name { color: var(--muted); }
 .history-subject { display: flex; align-items: center; gap: 5px; }
-.history-subject > .file-name { flex: 0 1 auto; }
-.history-subject > .history-ref { flex: 0 1 auto; max-width: 30%; margin: 0; }
+.history-subject > .file-name { flex: 1 1 auto; }
+.history-ref {
+  display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; max-width: 36%;
+  /* Preserve the icon and count at the narrowest untruncated badge width. */
+  min-width: calc(1em + 8px + var(--history-ref-digits, 0) * 0.95em);
+  padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 11%, var(--editor));
+  color: var(--accent); font-size: 0.88em; line-height: 1.45;
+}
+.history-ref .n-icon, .history-ref-count { flex: none; font-weight: 650; }
+.history-ref .file-name { min-width: 0; }
 .history-hash { color: var(--muted); background: transparent; border: 0; cursor: pointer; font-family: monospace; text-align: start; }
 .history-hash:hover { color: var(--accent); text-decoration: underline; }
 .history-ref-header, .history-detail-bar { display: flex; align-items: center; justify-content: space-between; }
 .history-refs .history-ref-header .n-button { width: auto; height: 22px; }
-.history-refs .n-tree { margin-block-start: 3px; }
+.history-refs .n-tree { margin-block-start: 3px; user-select: none; }
 .history-refs .n-tree-node-content__prefix { margin-inline-end: 4px; }
 .history-refs .n-tree-node-content__text { min-width: 0; overflow: hidden; }
 .history-refs .n-tree-node-content__text > .file-name { display: block; }
