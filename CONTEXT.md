@@ -79,7 +79,7 @@
 | [§6.12 文件历史与行级归因 / HIST、BLAME](docs/design/CODE_WORKSPACE_DESIGN.md#612-文件级历史行级-blamehistblame) | 跟踪可追溯重命名、只读版本和光标行作者/时间/摘要；依赖 GIT/DIFF/ENC/ED，并定位 LOG。未保存未知须明示；缓存失效由版本、保存和 watcher 驱动。 | M3；HIST-01、BLAME-01～04 |
 | [§6.13 高级 Git、Stash 与冲突 / ADV](docs/design/CODE_WORKSPACE_DESIGN.md#613-高级-gitstashtag-与冲突处理adv) | Stash、Merge、基本 Rebase、Cherry-pick、Revert、真实三方与继续/中止；依赖 GIT/CHG/REF/DIFF。识别进行中状态，按真实 index stages 判定两侧，不靠固定 ours/theirs；完整交互式 rebase 不做，Reset 可选。 | M4；ADV-01～04 |
 | [§6.14 Codex 审阅 / REV](docs/design/CODE_WORKSPACE_DESIGN.md#614-codex-变更审阅模式rev) | 以 Git 快照/选定范围逐文件审阅、统计、指纹失效和回到真实暂存流程；依赖 CHG/DIFF/WATCH/配置。不开 Codex API、不猜归属，审阅完成不自动提交；无 Git 明确不可用。 | M5；REV-01～04 |
-| [§6.15 外观与布局 / THEME](docs/design/CODE_WORKSPACE_DESIGN.md#615-thememanager-主题外观与布局theme) | 自有主题 schema、语义 Tokens、区域覆写与隔离预览；适配 Naive UI/CSS/CodeMirror/Git，按项目存储布局。背景独立渲染、资源受限、不重置会话状态；安全导入导出。 | M0 接口、M1 核心、M5 完整；THEME-01～07 |
+| [§6.15 外观与布局 / THEME](docs/design/CODE_WORKSPACE_DESIGN.md#615-thememanager-主题外观与布局theme) | 自有主题 schema、语义 Tokens、区域覆写与当前窗口实时预览；适配 Naive UI/CSS/CodeMirror/Git，按项目存储布局。背景独立渲染、资源受限、不重置会话状态；安全导入导出。 | M0 接口、M1 核心、M5 完整；THEME-01～07 |
 | [§6.16 设置诊断与产品化 / APP](docs/design/CODE_WORKSPACE_DESIGN.md#616-设置诊断与产品化app) | 全局/项目设置、支持与诊断、有界脱敏日志、任务归属与取消、Windows 发行和迁移；聚合其他服务状态而不复制事实。离线可用，无需账号，卸载不碰业务仓库。 | M0 基准工具、M5 设置、M6 产品化；APP-01～04 |
 
 ## 桌面界面实现

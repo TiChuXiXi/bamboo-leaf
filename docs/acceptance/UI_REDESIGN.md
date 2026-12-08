@@ -169,3 +169,13 @@ Windows WebView2 用真实鼠标事件验证设置预览、取色器和文件树
 标准 Windows release 在真实 TypeScript 文件中复测折叠列边缘点击、相同中心和尺寸、展开及折叠的中间角度、减少动态效果，以及第 1004 行的完整行号。代码地图、双栏 Diff、类型检查、7 项前端测试和 11 项 Rust 测试通过。原构建目录的可执行文件修改时间为北京时间 16:52:30。
 
 [展开](../../runtime/artifacts/UI/editor-fold-animation/gutter-detail.png) · [折叠](../../runtime/artifacts/UI/editor-fold-animation/gutter-detail-folded.png) · [动画角度实测](../../runtime/artifacts/UI/editor-fold-animation/fold-motion.json) · [旧字符箭头](../../runtime/artifacts/UI/editor-fold-animation/gutter-symbol-baseline.png)
+
+## 2026-12-08 主题设置最小化与界面标识
+
+设置弹窗移除示例预览区，修改即时反映到真实工作台。最小化保留草稿和分类，未保存时在设置入口显示提示点。关闭设置或窗口可选择保存、丢弃或返回。工作台、欢迎页和设置清理产品名称字样，顶栏左侧保留蜂鸟。
+
+Windows WebView2 隔离配置中通过设置专项，覆盖 650×480 布局、欢迎页图标、未保存预览、最小化恢复、正常退出的保存和丢弃、并发版本冲突以及强制结束后恢复已保存主题。取色与文本选择专项、M5 全局及项目主题范围回归通过。 `scripts/project.ps1 check` 与 `scripts/project.ps1 test` 通过，共 8 项前端测试、11 项 Rust 测试。
+
+首次构建在更新标准入口时因在用窗口锁定返回 Windows 错误 5。构建目录内的 Release 链接产物先通过专项。经用户许可正常关闭在用窗口后，`scripts/project.ps1 build` 成功更新 `runtime/cargo-target/release/BambooLeaf.exe`，从该路径复测通过。完整 UI 工作流在旧版及本轮都于设置步骤前中断。带 `--workflow` 的运行报 `Unterminated template`，单独 `--verify` 的运行等待并排 Diff 超时。
+
+[验证记录](../../runtime/artifacts/UI/settings-lifecycle/verification.log) · [窄窗设置](../../runtime/artifacts/UI/settings-lifecycle/settings-narrow.png) · [最小化提示点](../../runtime/artifacts/UI/settings-lifecycle/settings-minimized-dirty.png) · [退出确认](../../runtime/artifacts/UI/settings-lifecycle/settings-exit-confirmation.png) · [欢迎页](../../runtime/artifacts/UI/settings-lifecycle/welcome-hummingbird.png)

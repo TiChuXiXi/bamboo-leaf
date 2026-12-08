@@ -200,3 +200,9 @@ Windows release 在浅色和深色主题下均核对实际 Git 变更、未跟�
 启动时当前分支与引用列表分别返回。独立的检出状态在真实引用节点入树前触发一次目录展开，Naive UI 记录了无法结束的动画快照，导致计数一直停在空树的 0。版本历史现在等实际引用快照返回后渲染分支树，异步引用更新直接绘制，无需等待展开动画。
 
 受影响的实际工作区以只读 Git 命令核对 9 个本地分支、13 个远程跟踪引用和 1 个标签。旧版在独立应用配置中可重现三个 0，修复后以相同启动顺序显示 9、13、1。隔离测试仓库使用真实搜索、外部切换带一级目录的分支，旧版失败，修正版通过。紧凑分支树、真实五父合并和游离 HEAD 的 Windows 专项复验也通过。 [计数截图](../../runtime/artifacts/history-ref-count-corrected.png) · [隔离回归日志](../../runtime/artifacts/history-ref-count-fixture.log)
+
+## 2026-12-08 变更文件名下划线
+
+旧版变更列表把文件名和路径绘制在 1 倍行高的省略号裁切区域内。文件名保留真实下划线，字形底部被裁掉。新版将列表文字行高设为 1.4 倍，文件按钮随两行内容增高。
+
+`scripts/project.ps1 build` 已更新标准 Windows Release。隔离 Git 仓库的 `file-status` 用例在旧版暖色主题复现 1 倍行高，修复后在暖色、浅色、深色验证改动和未跟踪的 SQL 文件名、两行高度、状态色及暂存分组。 [修复前](../../runtime/artifacts/git-ux/file-status/underscore-baseline-warm.png) · [修复后](../../runtime/artifacts/git-ux/file-status/file-status-warm.png)

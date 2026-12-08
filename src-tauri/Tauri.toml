@@ -1,8 +1,8 @@
 # Bind the local Vue renderer, restricted commands and Windows installer settings.
-# Brand the application binary and windows for current development builds.
+# Keep the product and binary names for Windows packaging.
 productName = "BambooLeaf"
 mainBinaryName = "BambooLeaf"
-version = "0.2.3"
+version = "0.2.4"
 identifier = "local.codeworkspace.desktop"
 
 [build]
@@ -18,7 +18,8 @@ withGlobalTauri = false
 label = "main"
 # Install the shared title frame before the welcome window becomes visible.
 visible = false
-title = "BambooLeaf"
+# Identify the welcome window before a project supplies its own native title.
+title = "工作台"
 width = 1120
 height = 740
 minWidth = 650

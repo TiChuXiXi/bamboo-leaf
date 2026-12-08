@@ -79,9 +79,9 @@ function Open-Folder($Window, [string]$Path) {
 }
 
 try {
-    $launcher = Wait-For { Find-Window 'BambooLeaf' } 'launcher'
+    $launcher = Wait-For { Find-Window '工作台' } 'launcher'
     Open-Folder $launcher (Join-Path $Fixture '普通目录')
-    $ordinary = Wait-For { Find-Window 'BambooLeaf · 普通目录' } 'ordinary workspace'
+    $ordinary = Wait-For { Find-Window '普通目录' } 'ordinary workspace'
     $null = Wait-For { Find-Named $ordinary '普通目录' } 'ordinary directory status'
     $gbk = Wait-For { Find-Named $ordinary 'GBK 中文.txt' } 'GBK fixture row'
     Invoke-Button $gbk
@@ -89,10 +89,10 @@ try {
     Write-Host 'PASS: native folder picker, ordinary directory, Chinese filename and decoded GBK content'
 
     Open-Folder $ordinary (Join-Path $Fixture '中文 Git 仓库')
-    $git = Wait-For { Find-Window 'BambooLeaf · 中文 Git 仓库' } 'separate Git window'
+    $git = Wait-For { Find-Window '中文 Git 仓库' } 'separate Git window'
     $null = Wait-For { Find-Named $git '已暂存 1 · 未暂存 1 · 未跟踪 1' } 'Git counts'
     $null = Wait-For { Find-Named $git '中文 文件.txt' } 'Git fixture row'
-    $null = Wait-For { Find-Window 'BambooLeaf · 普通目录' } 'ordinary workspace remains open'
+    $null = Wait-For { Find-Window '普通目录' } 'ordinary workspace remains open'
     Write-Host 'PASS: second window, separate workspace state and real staged/unstaged/untracked counts'
 
     Open-Folder $ordinary (Join-Path $Fixture '中文 Git 仓库')
@@ -101,7 +101,7 @@ try {
         $active = [Windows.Automation.AutomationElement]::FocusedElement
         $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
         while ($active) {
-            if ($active.Current.ProcessId -eq $app.Id -and $active.Current.Name -eq 'BambooLeaf · 中文 Git 仓库') {
+            if ($active.Current.ProcessId -eq $app.Id -and $active.Current.Name -eq '中文 Git 仓库') {
                 return $active
             }
             $active = $walker.GetParent($active)
@@ -113,7 +113,7 @@ try {
     Write-Host 'PASS: opening the same repository reuses its existing window'
 } catch {
     Write-Host ($_ | Out-String)
-    foreach ($title in 'BambooLeaf · 中文 Git 仓库','BambooLeaf · 普通目录','BambooLeaf') {
+    foreach ($title in '中文 Git 仓库','普通目录','工作台') {
         $window = Find-Window $title
         if ($window) {
             $window.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
@@ -123,7 +123,7 @@ try {
     }
     throw
 } finally {
-    foreach ($title in 'BambooLeaf · 中文 Git 仓库','BambooLeaf · 普通目录','BambooLeaf') {
+    foreach ($title in '中文 Git 仓库','普通目录','工作台') {
         $window = Find-Window $title
         if ($window) {
             $pattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)

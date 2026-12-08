@@ -171,12 +171,10 @@ fn bind_root(app: &AppHandle, window: &WebviewWindow, path: &Path) -> Result<boo
     let label = window.label();
     let sessions = app.state::<Sessions>();
     let mut roots = sessions.roots.lock().expect("sessions mutex");
-    let title = format!(
-        "BambooLeaf · {}",
-        root.file_name().map_or_else(
-            || display_path(&root),
-            |name| name.to_string_lossy().into_owned(),
-        )
+    // The native caption identifies the project, including drive roots without a leaf name.
+    let title = root.file_name().map_or_else(
+        || display_path(&root),
+        |name| name.to_string_lossy().into_owned(),
     );
 
     if app.get_webview_window(label).is_none() {
@@ -1147,7 +1145,7 @@ pub async fn appearance_import(
                 .file()
                 .set_parent(&window)
                 .set_title("导入主题")
-                .add_filter("BambooLeaf 主题", &["codetheme", "json"])
+                .add_filter("主题文件", &["codetheme", "json"])
                 .blocking_pick_file()
             else {
                 return Ok(None);
@@ -1180,7 +1178,7 @@ pub async fn appearance_export(
             .set_parent(&window)
             .set_title("导出主题")
             .set_file_name(format!("{}.{ext}", theme.id))
-            .add_filter("BambooLeaf 主题", &[ext])
+            .add_filter("主题文件", &[ext])
             .blocking_save_file()
         else {
             return Ok(false);

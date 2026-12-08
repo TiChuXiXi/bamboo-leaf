@@ -2,7 +2,7 @@
 import BlLoading from './BlLoading.vue'
 // Edit appearance drafts against the live workbench and save explicit local preferences.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Activity, BookOpen, Check, Code, FileCode, Folder, FolderOpen, GitBranch, History, Paintbrush, Palette, RefreshCw, Search, Settings } from '@lucide/vue'
+import { Activity, Check, Code, Minus, Paintbrush, Palette, RefreshCw, Search, Settings, X } from '@lucide/vue'
 import {
   NAlert, NButton, NCheckbox, NColorPicker, NIcon, NInput, NInputNumber, NModal, NSelect, NTabPane, NTabs,
 } from 'naive-ui'
@@ -11,10 +11,10 @@ import {
   pickWallpaper, regionOptions, saveAppearance,
 } from './appearance-client'
 import type { AppearanceBook, AppearanceView, Builtin, Diagnostics, Region, RegionName, Theme, Wallpaper } from './appearance-client'
-import { cssTokens, regionTokens, resolveTheme } from './theme'
-import windowMark from '../src-tauri/icons/window-icon.png'
+import { cssTokens, resolveTheme } from './theme'
 
 const props = defineProps<{
+  visible: boolean
   view: AppearanceView
   current: string
   systemDark: boolean
@@ -23,10 +23,12 @@ const props = defineProps<{
   initialScope: 'project' | 'global'
   initialSection?: 'simple' | 'behavior'
   confirm: (message: string) => Promise<boolean>
+  confirmUnsaved: (exitWindow: boolean) => Promise<boolean | null>
   apply: (view: AppearanceView, selection: string | null) => Promise<void>
 }>()
 const emit = defineEmits<{
   close: []
+  'update:visible': [visible: boolean]
   preview: [selection: string, draft?: Theme]
 }>()
 // Pin the revision when the dialog opens so another window cannot silently overwrite the draft.
@@ -52,7 +54,6 @@ const serializedDraft = computed(() => JSON.stringify({
 const original = ref(serializedDraft.value)
 const modified = computed(() => serializedDraft.value !== original.value)
 const query = ref('')
-const showPreview = ref(false)
 const settingsFields = ref<HTMLElement>()
 const categories = [
   { id: 'simple', label: '外观与主题', icon: Paintbrush, keywords: '壁纸 背景 主题 透明度 字体 密度' },
@@ -64,22 +65,15 @@ const categories = [
 const matchingCategories = computed(() => categories.filter(item => (item.label + ' ' + item.keywords).toLowerCase().includes(query.value.trim().toLowerCase())))
 const choices = computed(() => [...builtins, ...library.value.map(theme => ({ label: theme.name, value: theme.id }))])
 const preview = computed(() => resolveTheme(selection.value, library.value, props.systemDark, draft.value))
-const previewTokens = computed(() => cssTokens(preview.value))
 const activeCategory = computed(() => categories.find(item => item.id === tab.value))
 
-/** Shows the chosen settings category, returning from a narrow preview and keeping the current draft. */
+/** Selects a category by id and resets the form scroll on a category change. Returns nothing. */
 function selectCategory(id: string) {
   const changed = tab.value !== id
   tab.value = id
-  showPreview.value = false
   if (changed) void nextTick(() => { if (settingsFields.value) settingsFields.value.scrollTop = 0 })
 }
-const previewRegions = computed(() => ({
-  title: regionTokens(preview.value, 'title'), tools: regionTokens(preview.value, 'tools'),
-  files: regionTokens(preview.value, 'files'), tabs: regionTokens(preview.value, 'tabs'),
-  editor: regionTokens(preview.value, 'editor'), history: regionTokens(preview.value, 'history'),
-}))
-// Cards show real preset colors independently of the draft that is currently previewed.
+// Cards show real preset colors independently of the draft applied to the workbench.
 const themeCards = builtins.slice(0, 3).map(preset => ({
   ...preset, tokens: cssTokens(resolveTheme(preset.value, [], false)),
 }))
@@ -186,7 +180,7 @@ async function importDraft(project = false) {
 
 /** Exports the current draft or serialized preset using the native save dialog. */
 async function exportDraft(pack: boolean) {
-  const value = draft.value ?? newTheme(preview.value.preset, choices.value.find(item => item.value === selection.value)?.label ?? 'BambooLeaf')
+  const value = draft.value ?? newTheme(preview.value.preset, choices.value.find(item => item.value === selection.value)?.label ?? '自定义主题')
   loading.value = true
   error.value = ''
   try { if (await exportTheme(copy(value), pack)) notice.value = '主题已导出。' }
@@ -203,8 +197,12 @@ async function deleteTheme() {
   choose(value.base)
 }
 
-/** Persists the current draft and preference revision, then applies its project/global selection. */
-async function save(closeAfter = true) {
+/**
+ * Writes the draft, applies its scope and updates the saved baseline. When closeAfter is true,
+ * dismisses settings on success. Resolves to false if busy or if a write fails, keeping the draft.
+ */
+async function save(closeAfter = true): Promise<boolean> {
+  if (loading.value) return false
   const saved = library.value.filter(item => item.id !== draft.value?.id)
   if (draft.value) saved.push(copy(draft.value))
   const book: AppearanceBook = { version: 1, themes: saved, behavior: copy(behavior.value) }
@@ -220,20 +218,31 @@ async function save(closeAfter = true) {
     original.value = serializedDraft.value
     if (closeAfter) emit('close')
     else notice.value = '已应用设置。'
-  } catch (failure) { error.value = appearanceError(failure) }
-  finally { loading.value = false }
+    return true
+  } catch (failure) {
+    error.value = appearanceError(failure)
+    return false
+  } finally { loading.value = false }
 }
 
-/** Discards preview changes only when the user confirms leaving an edited settings draft. */
-async function close() {
+/** Checks whether settings or the containing window may close. May save the draft or reveal a save error. */
+async function canClose(exitWindow = false): Promise<boolean> {
+  if (loading.value) return false
+  if (!modified.value) return true
+  const decision = await props.confirmUnsaved(exitWindow)
+  if (decision === null) return false
+  if (!decision) return true
+  if (await save(false)) return true
+  // A failed save during exit must expose the error even if the settings were minimized.
+  emit('update:visible', true)
+  return false
+}
+
+/** Waits for the close decision, then dismisses the settings session. Takes no arguments. */
+async function close(): Promise<void> {
   if (await canClose()) emit('close')
 }
-
-/** Approves leaving the settings center only after the current draft can be discarded. */
-async function canClose() {
-  return !loading.value && (!modified.value || await props.confirm('放弃当前未应用的设置？'))
-}
-defineExpose({ canClose })
+defineExpose({ canClose, modified })
 
 /** Computes readable contrast between the effective foreground and a solid theme surface. */
 function luminance(color: string) {
@@ -270,12 +279,21 @@ onBeforeUnmount(() => { diagnosticRequest++ })
 </script>
 
 <template>
-  <NModal :show="true" preset="card" aria-label="工作台设置" class="appearance-dialog" :segmented="{ footer: true }"
-    :mask-closable="false" :close-on-esc="!loading" @update:show="close">
-    <template #header>
-      <div class="settings-title"><img :src="windowMark" width="23" height="23" alt="" />BambooLeaf · 设置</div>
+  <!-- Keep the settings session and form mounted while the modal is minimized. -->
+  <NModal :show="visible" display-directive="show" preset="card" aria-label="工作台设置" class="appearance-dialog"
+    :segmented="{ footer: true }" :closable="false" :mask-closable="false" :close-on-esc="!loading" @update:show="close">
+    <template #header><span class="settings-title">设置</span></template>
+    <template #header-extra>
+      <div class="settings-window-actions">
+        <NButton quaternary size="small" title="最小化设置" aria-label="最小化设置" :disabled="loading" @click="emit('update:visible', false)">
+          <NIcon :component="Minus" />
+        </NButton>
+        <NButton quaternary size="small" title="关闭设置" aria-label="关闭设置" :disabled="loading" @click="close">
+          <NIcon :component="X" />
+        </NButton>
+      </div>
     </template>
-    <div class="settings-center">
+    <div class="settings-center" :inert="loading">
       <nav class="settings-navigation" aria-label="设置分类">
         <NInput v-model:value="query" size="small" clearable placeholder="搜索设置" aria-label="搜索设置"
           @keydown.enter="!$event.isComposing && matchingCategories[0] && selectCategory(matchingCategories[0].id)">
@@ -286,8 +304,7 @@ onBeforeUnmount(() => { diagnosticRequest++ })
           <template #icon><NIcon :component="category.icon" /></template>{{ category.label }}
         </NButton>
         <span v-if="!matchingCategories.length" class="side-note">找不到相关设置</span>
-        <NButton quaternary size="small" class="settings-preview-toggle" aria-controls="appearance-live-preview" :aria-expanded="showPreview"
-          @click="showPreview = !showPreview">{{ showPreview ? '返回设置' : '实时预览' }}</NButton>
+
       </nav>
       <section ref="settingsFields" class="settings-fields" :aria-label="activeCategory?.label">
         <header class="settings-section-heading">
@@ -302,7 +319,7 @@ onBeforeUnmount(() => { diagnosticRequest++ })
           <button v-for="preset in themeCards" :key="preset.value" type="button" class="theme-card"
             :aria-pressed="selection === preset.value" @click="choose(preset.value)">
             <span class="theme-card-swatch" :style="preset.tokens" aria-hidden="true">
-              <span class="theme-card-chrome"><img :src="windowMark" alt="" /> <i></i></span>
+              <span class="theme-card-chrome"><i></i></span>
               <span class="theme-card-sidebar"><i></i><i></i><i></i></span>
               <span class="theme-card-code"><i></i><i></i><i></i><i></i></span>
               <NIcon v-if="selection === preset.value" :component="Check" />
@@ -446,75 +463,13 @@ onBeforeUnmount(() => { diagnosticRequest++ })
       </NTabPane>
     </NTabs>
       </section>
-      <!-- The sample exercises the same semantic and regional tokens without mounting a second editor. -->
-      <aside id="appearance-live-preview" class="settings-preview" :class="{ 'settings-preview-open': showPreview }" :style="previewTokens" aria-label="实时预览">
-        <div class="settings-preview-card">
-          <h2>实时预览</h2>
-          <p>工作台外观随当前设置更新。</p>
-          <div class="appearance-sample">
-            <div class="sample-workbench-title" :style="previewRegions.title">
-              <img :src="windowMark" alt="" />BambooLeaf <span>示例项目</span>
-              <span class="sample-search"><NIcon :component="Search" /> 搜索文件</span>
-              <span class="sample-branch"><NIcon :component="GitBranch" /> main</span>
-            </div>
-            <div class="sample-workspace">
-              <div class="sample-rail" :style="previewRegions.tools">
-                <span><NIcon :component="Folder" />项目</span>
-                <span><NIcon :component="GitBranch" />变更</span>
-                <span><NIcon :component="Search" />搜索</span>
-                <span><NIcon :component="History" />历史</span>
-              </div>
-              <div class="sample-files" :style="previewRegions.files">
-                <strong>项目文件</strong>
-                <span class="sample-file-filter"><NIcon :component="Search" /> 筛选项目文件</span>
-                <span><NIcon :component="FolderOpen" /> bamboo-app</span>
-                <span class="sample-indent"><NIcon :component="FolderOpen" /> src</span>
-                <span class="sample-indent sample-active"><NIcon :component="FileCode" /> project.ts</span>
-                <span class="sample-indent"><NIcon :component="FileCode" /> theme.ts</span>
-                <span class="sample-indent"><NIcon :component="Folder" /> assets</span>
-                <span><NIcon :component="BookOpen" /> README.md</span>
-              </div>
-              <div class="sample-editor" :style="previewRegions.editor">
-                <div class="appearance-sample-file" :style="previewRegions.tabs">
-                  <span><NIcon :component="FileCode" /> project.ts</span>
-                  <span><NIcon :component="FileCode" /> theme.ts</span>
-                  <span><NIcon :component="BookOpen" /> README.md</span>
-                </div>
-                <div class="sample-breadcrumb">src / project.ts</div>
-                <div class="sample-code">
-                  <div><i>1</i><span class="sample-keyword">type </span>Project = {</div>
-                  <div><i>2</i>  name?: <span class="sample-keyword">string</span></div>
-                  <div><i>3</i>  root: <span class="sample-keyword">string</span></div>
-                  <div><i>4</i>}</div>
-                  <div><i>5</i></div>
-                  <div><i>6</i><span class="sample-comment">// 读取项目显示名称</span></div>
-                  <div><i>7</i><span class="sample-keyword">export function </span><span class="sample-function">projectName</span>(project: Project) {</div>
-                  <div><i>8</i>  <span class="sample-keyword">const </span>name = project.name?.trim()</div>
-                  <div class="sample-active"><i>9</i>  <span class="sample-keyword">return </span>name || <span class="sample-string">'BambooLeaf'</span></div>
-                  <div><i>10</i>}</div>
-                </div>
-              </div>
-            </div>
-            <div class="sample-history" :style="previewRegions.history">
-              <strong><NIcon :component="History" /> 版本历史</strong>
-              <div class="sample-history-content">
-                <aside><strong>本地分支</strong><span class="sample-ref"><NIcon :component="GitBranch" /> main</span></aside>
-                <div class="sample-history-log">
-                  <div><i></i><span>更新项目显示名称</span><code>1a84e4b</code></div>
-                  <div><i></i><span>添加主题配置</span><code>95a2c71</code></div>
-                  <div><i></i><span>整理工作区目录</span><code>7fd043a</code></div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </aside>
+
     </div>
     <!-- Keep commit and cancel reachable while the settings form scrolls independently. -->
     <template #footer>
     <div class="actions appearance-footer">
-      <NButton size="small" class="settings-reset" @click="resetTheme"><template #icon><NIcon :component="RefreshCw" /></template>恢复默认样式</NButton>
-      <span v-if="modified" class="settings-unsaved">预览中的修改尚未保存</span>
+      <NButton size="small" class="settings-reset" :disabled="loading" @click="resetTheme"><template #icon><NIcon :component="RefreshCw" /></template>恢复默认样式</NButton>
+      <span v-if="modified" class="settings-unsaved">设置尚未保存</span>
       <NAlert v-if="lowContrast" type="warning">当前面板文字对比度偏低。</NAlert>
       <BlLoading v-if="loading" size="small" />
       <NButton :disabled="loading" @click="close">取消</NButton>

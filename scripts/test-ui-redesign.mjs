@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { cleanup, click, close, edit, launch, native, pause, until, waitText } from './desktop-harness.mjs'
+import { cleanup, click, close, edit, launch, native, pause, tracked, until, waitText } from './desktop-harness.mjs'
 import { clickSelector, git, input, invoke, sample } from './m6-harness.mjs'
 
 const verify = process.argv.includes('--verify')
@@ -11,6 +11,7 @@ const workflow = process.argv.includes('--workflow')
 const idleSample = process.argv.includes('--idle')
 const selectionOnly = process.argv.includes('--selection')
 const gutterOnly = process.argv.includes('--gutter')
+const settingsOnly = process.argv.includes('--settings')
 const output = process.argv.find((value, index) => index > 1 && !value.startsWith('--'))
 if (!output) throw Error('Provide an output directory for screenshots and measurements.')
 await mkdir(output, { recursive: true })
@@ -129,9 +130,11 @@ async function capture(page, name) {
         bottom: Math.round(rect.bottom) }
     }
     const selectors = ['.main', '.n-split-pane-1, .n-split-pane-2', '.git-diff-host', '.cm-scroller', '.history-scroll',
-      '.history-details', '.appearance-dialog', '.settings-fields', '.settings-preview', '.appearance-footer']
+      '.history-details', '.appearance-dialog', '.settings-fields', '.appearance-footer']
     return { viewport: [innerWidth, innerHeight], ratio: devicePixelRatio, root: metrics(document.scrollingElement),
-      panels: Object.fromEntries(selectors.map(selector => [selector, [...document.querySelectorAll(selector)].map(metrics)])) }
+      // Hidden settings stay mounted but have no displayed scroll or footer bounds.
+      panels: Object.fromEntries(selectors.map(selector => [selector,
+        [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length).map(metrics)])) }
   })()`)
   const screenshot = await page.send('Page.captureScreenshot', { format: 'png' })
   await writeFile(join(output, name + '.png'), Buffer.from(screenshot.data, 'base64'))
@@ -186,25 +189,25 @@ async function verifyTextSelection(page) {
   await clickSelector(page, '[aria-label="工作台设置"]')
   await waitText(page, '外观与主题')
   await click(page, '深色', '.theme-card')
-  await until('theme preview is visible', () => page.evaluate(
-    '!!document.querySelector(".sample-code .sample-comment")?.getClientRects().length',
+  await until('the workbench uses the live dark theme', () => page.evaluate(
+    'document.querySelector(".workbench").style.getPropertyValue("--background") === "#15202b"',
   ))
   const selectedText = () => page.evaluate('getSelection().toString()')
-  await drag(page, '.sample-code .sample-comment', 165, 64)
+  await drag(page, '.settings-section-heading h2', 165, 64)
   const draggedText = await selectedText()
   if (draggedText) await capture(page, 'native-selection-baseline')
-  assert.equal(draggedText, '', 'dragging across preview text must not start a browser selection')
+  assert.equal(draggedText, '', 'dragging across settings text must not start a browser selection')
 
   // The palette is teleported to body and must still update the live accent with the mouse held down.
   await clickSelector(page, '.appearance-fields [aria-label="主题色"]')
   await until('color palette opens', () => page.evaluate(
     '!!document.querySelector(".n-color-picker-pallete")?.getClientRects().length',
   ))
-  const accent = () => page.evaluate('document.querySelector("#appearance-live-preview").style.getPropertyValue("--accent")')
+  const accent = () => page.evaluate('document.querySelector(".workbench").style.getPropertyValue("--accent")')
   const previousAccent = await accent()
   await drag(page, '.n-color-picker-pallete', 355, -40)
   await until('palette drag updates the live theme', async () => (await accent()) !== previousAccent)
-  assert.equal(await selectedText(), '', 'dragging the color palette must not select settings or preview text')
+  assert.equal(await selectedText(), '', 'dragging the color palette must not select settings text')
   await pause(180)
   await capture(page, 'palette-drag')
 
@@ -218,7 +221,7 @@ async function verifyTextSelection(page) {
   })()`), true, 'the HEX field remains selectable')
 
   await click(page, '取消', '.appearance-footer button')
-  await click(page, '确认', '.n-dialog button')
+  await click(page, '丢弃', '.n-dialog button')
   await until('settings closed', () => page.evaluate('!document.querySelector(".appearance-dialog")'))
   await drag(page, '.project-tree .n-tree-node-content__text', 42, 58)
   assert.equal(await selectedText(), '', 'dragging sidebar labels must not select HTML text')
@@ -229,7 +232,7 @@ async function verifyTextSelection(page) {
     'getSelection().toString().includes("Working") && !!document.querySelector(".editor-host .cm-selectionBackground")',
   ))
   await capture(page, 'source-selection')
-  console.log('PASS preview and palette drag, sidebar labels, editable HEX text and actual source selection')
+  console.log('PASS settings and palette drag, sidebar labels, editable HEX text and actual source selection')
 }
 
 /** Reads the rendered arrow and number beside a real source line, or null while it is offscreen. */
@@ -618,7 +621,7 @@ async function verifyWelcomeLayout(page) {
         search.querySelector('.n-input__placeholder span'),
       ].map(center)
       const selections = [
-        '.app-brand strong', '.welcome-product img', '.welcome-product h1', '.welcome-product p',
+        '.app-brand img', '.welcome-product h1',
         '.welcome-open .n-icon', '.welcome-open strong', '.welcome-list-heading h2',
         '.welcome-project-mark', '.welcome-project-label strong', '.welcome-project-label .file-name',
       ]
@@ -631,14 +634,16 @@ async function verifyWelcomeLayout(page) {
       })
       return {
         width: innerWidth, height: innerHeight, sizes,
-        brand: [query('.app-brand').textContent.trim(), query('.welcome-product h1').textContent.trim()],
+        brand: [query('.app-brand').textContent.trim(), query('.app-brand img').naturalWidth, !!query('.welcome-product img')],
         controls: [...document.querySelectorAll('.toolbar-commands .n-icon, .caption-controls .n-icon')].map(center),
         searchCenters,
         firstRowGap: query('.welcome-row').getBoundingClientRect().top - query('.welcome-rows').getBoundingClientRect().top,
         overflow: [document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight],
       }
     })()`)
-    assert.deepEqual(bounds.brand, ['BambooLeaf', 'BambooLeaf'])
+    assert.equal(bounds.brand[0], '')
+    assert.ok(bounds.brand[1] > 0)
+    assert.equal(bounds.brand[2], false)
     assert.equal(bounds.controls.length, 5)
     assert.ok(Math.max(...bounds.controls) - Math.min(...bounds.controls) <= 1, JSON.stringify(bounds))
     assert.ok(Math.max(...bounds.searchCenters) - Math.min(...bounds.searchCenters) <= 1, JSON.stringify(bounds))
@@ -758,7 +763,7 @@ async function verifyWelcome(profile, root) {
       if (!surface || !surface.getBoundingClientRect().height) return false
       const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })
       surface.dispatchEvent(event)
-      return event.defaultPrevented && surface.querySelector('.settings-title').textContent.trim() === 'BambooLeaf · 设置'
+      return event.defaultPrevented && surface.querySelector('.settings-title').textContent.trim() === '设置'
     })()`))
     // Save a dark preset in the isolated welcome profile and check the same artwork is tinted.
     await click(page, '深色', '.theme-card')
@@ -781,6 +786,149 @@ async function verifyWelcome(profile, root) {
   } finally { launched.page.close() }
 }
 
+/** Runs the release settings workflow with the isolated project, profile and screenshot output. Returns after the proof window exits. */
+async function verifySettingsLifecycle(initial, root, profile) {
+  let round = initial
+  let { page } = round
+  /** Waits for the expected modal and dot visibility. Reads rendered bounds without changing the workbench. */
+  const redraw = async (visible, pending) => until('settings visibility and pending indicator', () => page.evaluate(
+    `Boolean(document.querySelector('.appearance-dialog')?.getClientRects().length) === ${visible}
+      && Boolean(document.querySelector('.rail-settings .settings-pending-dot')) === ${pending}`,
+  ))
+  /** Opens settings from the rail and waits until the visible modal takes over. */
+  const open = async () => { await clickSelector(page, '.rail-settings'); await redraw(true, false) }
+  /** Hides settings and waits for the notification dot to match the supplied draft state. */
+  const minimize = async pending => { await clickSelector(page, '[aria-label="最小化设置"]'); await redraw(false, pending) }
+  /** Selects the displayed preset by name and returns the click result. */
+  const preset = name => click(page, name, '.theme-card')
+  /** Returns the workbench background token without changing the current theme. */
+  const background = () => page.evaluate('document.querySelector(".workbench").style.getPropertyValue("--background")')
+  /** Reads the native persisted appearance without writing any settings. */
+  const saved = () => invoke(page, 'appearance_state')
+  /** Posts a native close request for the owned window and returns its dispatch result. */
+  const requestClose = () => native('close', ['-AppId', String(round.app.pid)])
+  /** Restarts the owned workspace with the same profile and updates the active test connection. */
+  const reopen = async () => {
+    round = await launch(root, 'ui-settings', { profile })
+    page = round.page
+    await waitText(page, 'Long.md')
+  }
+  /** Verifies normal exit and releases the owned connection and cleanup registration. */
+  const expectExit = async () => {
+    await until('normal settings window exit', () => round.app.exitCode !== null, 12000)
+    assert.equal(round.app.exitCode, 0)
+    page.close()
+    tracked.delete(round.app)
+  }
+
+  const originalBackground = await background()
+  const original = await saved()
+  await open()
+  assert.equal(await page.evaluate('!!document.querySelector(".appearance-sample, #appearance-live-preview")'), false)
+  await viewport(page, 650, 480)
+  await click(page, '区域与配色', '.settings-navigation button')
+  const narrow = await capture(page, 'settings-narrow')
+  assert.equal(narrow.panels['.settings-fields'].length, 1)
+  assert.ok(narrow.panels['.settings-fields'][0].scrollX <= 1, 'the narrow settings form has no horizontal overflow')
+  await click(page, '外观与主题', '.settings-navigation button')
+  await viewport(page, 1120, 770)
+  await minimize(false)
+  await open()
+  await preset('深色')
+  await click(page, '区域与配色', '.settings-navigation button')
+  await minimize(true)
+  assert.equal(await background(), '#15202b')
+  assert.deepEqual(await saved(), original)
+  await openFile(page, 'Long.md')
+  await capture(page, 'settings-minimized-dirty')
+  // The native close request must be cancellable without losing the minimized draft.
+  await requestClose()
+  await waitText(page, '关闭窗口前要保存当前的设置修改吗？')
+  await pause(270)
+  await capture(page, 'settings-exit-confirmation')
+  await pressKey(page, 'Escape', 27)
+  await redraw(false, true)
+  await open()
+  await until('same settings category restored', () => page.evaluate(
+    'document.querySelector(".settings-fields").getAttribute("aria-label") === "区域与配色"',
+  ))
+  await clickSelector(page, '[aria-label="关闭设置"]')
+  await waitText(page, '关闭设置前要保存当前的设置修改吗？')
+  await click(page, '丢弃', '.n-dialog button')
+  await redraw(false, false)
+  assert.equal(await background(), originalBackground)
+
+  // Save via the close control and verify a subsequent crash forgets only the in-memory draft.
+  await open()
+  await preset('深色')
+  await clickSelector(page, '[aria-label="关闭设置"]')
+  await click(page, '保存', '.n-dialog button')
+  await redraw(false, false)
+  assert.equal((await saved()).book.behavior.defaultTheme, 'dark')
+  await open()
+  await preset('暖色')
+  await minimize(true)
+  assert.equal(await background(), '#f4eee4')
+  const terminated = round.app
+  assert.ok(terminated.kill(), 'terminate just the isolated release process')
+  await until('abnormal isolated exit', () => terminated.exitCode !== null || terminated.signalCode !== null, 12000)
+  page.close()
+  tracked.delete(terminated)
+
+  await reopen()
+  assert.equal(await background(), '#15202b')
+  assert.equal((await saved()).book.behavior.defaultTheme, 'dark')
+  await open()
+  await preset('浅色')
+  await minimize(true)
+  await requestClose()
+  await click(page, '保存', '.n-dialog button')
+  await expectExit()
+
+  await reopen()
+  assert.equal((await saved()).book.behavior.defaultTheme, 'light')
+  await open()
+  await preset('暖色')
+  await minimize(true)
+  await requestClose()
+  await click(page, '丢弃', '.n-dialog button')
+  await expectExit()
+
+  await reopen()
+  assert.equal((await saved()).book.behavior.defaultTheme, 'light')
+  assert.equal(await background(), originalBackground)
+  await open()
+  await preset('暖色')
+  await minimize(true)
+  // Commit a different revision through the native service to reproduce a concurrent settings write.
+  const latest = await saved()
+  latest.book.behavior.previewImages = !latest.book.behavior.previewImages
+  const concurrent = await invoke(page, 'appearance_update', { revision: latest.revision, book: latest.book })
+  await requestClose()
+  await click(page, '保存', '.n-dialog button')
+  await waitText(page, '外观已在其他窗口更新，请关闭设置后重新打开。')
+  await redraw(true, false)
+  assert.equal(await background(), '#f4eee4')
+  assert.deepEqual(await saved(), concurrent)
+  await clickSelector(page, '[aria-label="关闭设置"]')
+  await click(page, '丢弃', '.n-dialog button')
+  await redraw(false, false)
+  await close(round)
+
+  // Check the welcome surface in the same isolated profile after the project window exits.
+  const welcome = await launch(null, 'ui-settings-welcome', { profile })
+  await waitText(welcome.page, '最近项目')
+  await until('the hummingbird image is loaded', () => welcome.page.evaluate('document.querySelector(".caption-brand")?.naturalWidth > 0'))
+  assert.deepEqual(await welcome.page.evaluate(`({
+    title: document.title,
+    label: document.querySelector('.app-brand').textContent.trim(),
+    duplicateLogo: !!document.querySelector('.welcome-product img'),
+  })`), { title: '工作台', label: '', duplicateLogo: false })
+  await capture(welcome.page, 'welcome-hummingbird')
+  await close(welcome)
+  console.log('PASS welcome branding, settings layout, live draft, close and exit decisions, save conflict, and crash recovery')
+}
+
 /** Runs the requested desktop workflow and closes only its isolated test window. */
 async function main() {
   const { root, profile, parents } = await fixture()
@@ -788,6 +936,7 @@ async function main() {
   const round = await launch(root, 'ui', { profile })
   const { page } = round
   await waitText(page, 'Long.md')
+  if (settingsOnly) { await verifySettingsLifecycle(round, root, profile); return }
   if (selectionOnly) {
     await verifyTextSelection(page)
     await close(round)
@@ -836,15 +985,14 @@ async function main() {
   await waitText(page, '区域与配色')
   if (workflow) {
     await viewport(page, 1672, 941)
-    await until('wide workbench preview', () => page.evaluate('!!document.querySelector(".appearance-sample").getClientRects().length'))
+    await until('wide settings form', () => page.evaluate('!!document.querySelector(".settings-fields").getClientRects().length'))
     await capture(page, 'D03-settings')
     await viewport(page, 650, 480)
-  }
-  if (workflow) {
-    await click(page, '实时预览', '.settings-preview-toggle')
-    await until('narrow preview temporarily owns the settings content', () => page.evaluate(
-      '!!document.querySelector("#appearance-live-preview").getClientRects().length && !document.querySelector(".settings-fields").getClientRects().length',
+    await clickSelector(page, '[aria-label="最小化设置"]')
+    await until('narrow settings return to the workbench', () => page.evaluate(
+      '!document.querySelector(".appearance-dialog")?.getClientRects().length && !!document.querySelector(".workbench-split").getClientRects().length',
     ))
+    await clickSelector(page, '.rail-settings')
   }
   await click(page, '区域与配色', '.settings-navigation button')
   await until('category selection returns to its editable settings', () => page.evaluate(
@@ -885,7 +1033,7 @@ async function main() {
     .filter(([, value]) => value.root).map(([key, value]) => [key, value.root]))))
   if (!workflow && await page.evaluate('!!document.querySelector(".settings-navigation")')) {
     await click(page, '取消', '.appearance-footer button')
-    await click(page, '确认', '.n-dialog button')
+    await click(page, '丢弃', '.n-dialog button')
   }
   await close(round)
   if (workflow) await verifyWelcome(profile, root)

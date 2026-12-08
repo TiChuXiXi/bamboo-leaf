@@ -10,7 +10,6 @@ import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
-import productMark from '../src-tauri/icons/icon.ico?url'
 import windowMark from '../src-tauri/icons/window-icon.png'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { useDocuments } from './documents'
@@ -317,9 +316,13 @@ const treeView = ref<TreeInst>()
 const appearance = ref<Appearance>('light')
 const appearanceView = shallowRef<AppearanceView>({ book: emptyBook(), revision: '', warning: null })
 const themeId = ref<string | null>(null)
+// A minimized settings session still owns its draft, close guard and live theme.
+const settingsSession = ref(false)
 const settingsOpen = ref(false)
 const settingsSection = ref<'simple' | 'behavior'>('simple')
-const settingsPanel = ref<{ canClose: () => Promise<boolean> }>()
+const settingsPanel = ref<{ canClose: (exitWindow?: boolean) => Promise<boolean>; modified: boolean }>()
+const settingsPending = computed(() => !settingsOpen.value && !!settingsPanel.value?.modified)
+const pendingSettingsLabel = '有未保存的设置'
 const previewChoice = shallowRef<{ selection: string; draft?: Theme }>()
 const scheme = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(scheme.matches)
@@ -724,7 +727,8 @@ const fileAction = ref('')
 const fileInput = ref('')
 const confirmDialog = ref(false)
 const confirmText = ref('')
-let reply: ((answer: boolean) => void) | undefined
+const confirmKind = ref<'action' | 'settings'>('action')
+let reply: ((answer: boolean | null) => void) | undefined
 let lastMoveParent = ''
 let subscriptions: UnlistenFn[] = []
 let layoutReady = false
@@ -737,11 +741,18 @@ let batchWaiting: FileChanges | undefined
 let closing = false
 let preventPollUntil = 0
 
-/** Opens the requested preferences section in the current window after loading stored settings. */
-async function openSettings(section: 'simple' | 'behavior' = 'simple') {
+/** Opens the requested section on a fresh visit or restores the minimized draft. Resolves after opening or reporting a load failure. */
+async function openSettings(section: 'simple' | 'behavior' = 'simple'): Promise<void> {
+  if (closing) return
+  if (settingsSession.value) {
+    settingsOpen.value = true
+    return
+  }
   try {
     await reloadAppearance()
+    if (closing || settingsSession.value) return
     settingsSection.value = section
+    settingsSession.value = true
     settingsOpen.value = true
   } catch (failure) { report(failure) }
 }
@@ -775,9 +786,10 @@ async function applySettings(view: AppearanceView, selection: string | null) {
   }
 }
 
-/** Dismisses the settings draft, allowing the saved selection to become active. */
+/** Ends the settings session and restores the saved appearance. Takes no arguments and returns nothing. */
 function closeSettings() {
   settingsOpen.value = false
+  settingsSession.value = false
   previewChoice.value = undefined
 }
 
@@ -1117,16 +1129,28 @@ async function showHit(hit: SearchHit, encoding?: string) {
   }
 }
 
-/** Returns the user's response to a local workbench confirmation. */
-function confirmAction(message: string): Promise<boolean> {
-  if (reply) return Promise.resolve(false)
+/** Shows a local confirmation with the requested message and labels. Resolves to the chosen action or null on dismissal. */
+function requestConfirmation(message: string, kind: 'action' | 'settings'): Promise<boolean | null> {
+  if (reply) return Promise.resolve(null)
   confirmText.value = message
+  confirmKind.value = kind
   confirmDialog.value = true
   return new Promise(resolve => { reply = resolve })
 }
 
-/** Completes one confirmation and closes the dialog. */
-function resolveConfirm(answer: boolean) {
+/** Shows the supplied confirmation message. Resolves to true only when its action is approved. */
+async function confirmAction(message: string): Promise<boolean> {
+  return (await requestConfirmation(message, 'action')) === true
+}
+
+/** Asks about unsaved settings before closing settings or the window. Resolves to save, discard or dismissal. */
+function confirmUnsavedSettings(exitWindow: boolean): Promise<boolean | null> {
+  const destination = exitWindow ? '关闭窗口' : '关闭设置'
+  return requestConfirmation(destination + '前要保存当前的设置修改吗？', 'settings')
+}
+
+/** Closes the active confirmation and delivers its answer to the waiting caller. Returns nothing. */
+function resolveConfirm(answer: boolean | null) {
   confirmDialog.value = false
   const done = reply
   reply = undefined
@@ -1441,13 +1465,13 @@ function captionAction(action: 'minimize' | 'maximize' | 'close') {
   void request.catch(report)
 }
 
-/** Handles the window close request, retaining open work when the user cancels. */
+/** Handles the native or project-menu close request. Resolves after closing the window or retaining it on cancellation or failure. */
 async function closeWindow() {
-  if (closing) return
+  if (closing || confirmDialog.value) return
   closing = true
   syncAutoSavePause()
   try {
-    if (settingsPanel.value && !(await settingsPanel.value.canClose())) return
+    if (settingsPanel.value && !(await settingsPanel.value.canClose(true))) return
     if (git.action.value && !(await confirmAction('关闭窗口将取消正在运行的 Git 任务。请重新打开仓库核对已发生的变更。'))) return
     if (git.action.value) git.cancel()
     if (conflictDirty.value && !(await confirmAction('关闭窗口并放弃当前未经保存的冲突解决草稿？'))) return
@@ -1606,7 +1630,6 @@ onBeforeUnmount(() => {
         <div class="toolbar-project" :data-tauri-drag-region="integratedFrame ? '' : undefined">
           <div class="app-brand" :data-tauri-drag-region="integratedFrame ? '' : undefined">
             <img class="caption-brand" :src="windowMark" width="26" height="26" alt="" />
-            <strong>BambooLeaf</strong>
           </div>
           <NDropdown v-if="ws.snapshot" trigger="click" :options="toolbarMenu" @select="selectToolbarEntry">
             <NButton quaternary size="small" class="project-picker" :title="ws.snapshot.root" aria-label="项目菜单">
@@ -1645,8 +1668,11 @@ onBeforeUnmount(() => {
           <NButton v-if="!ws.snapshot" quaternary size="small" title="打开文件夹" aria-label="打开文件夹" :disabled="ws.loading" :loading="ws.picking" @click="ws.pick()">
             <NIcon :component="FolderOpen" />
           </NButton>
-          <NButton quaternary size="small" title="工作台设置" :aria-label="ws.snapshot ? '顶栏设置' : '工作台设置'" @click="openSettings()">
+          <NButton quaternary size="small" :title="!ws.snapshot && settingsPending ? pendingSettingsLabel : '工作台设置'"
+            :aria-label="ws.snapshot ? '顶栏设置' : '工作台设置'"
+            :aria-description="!ws.snapshot && settingsPending ? pendingSettingsLabel : undefined" @click="openSettings()">
             <NIcon :component="Settings" />
+            <span v-if="!ws.snapshot && settingsPending" class="settings-pending-dot" aria-hidden="true" />
           </NButton>
         </div>
         <!-- Glyphs are part of the toolbar surface. Windows still handles the caption hit tests and actions. -->
@@ -1677,8 +1703,11 @@ onBeforeUnmount(() => {
           <NButton v-if="gitRepo !== null" quaternary class="rail-button" aria-label="Git 历史" :aria-pressed="historyVisible" @click="toggleHistory">
             <NIcon :component="History" /><span>历史</span>
           </NButton>
-          <NButton quaternary class="rail-button rail-settings" title="工作台设置" aria-label="工作台设置" @click="openSettings()">
+          <!-- The dot mirrors the draft in the minimized settings session. -->
+          <NButton quaternary class="rail-button rail-settings" :title="settingsPending ? pendingSettingsLabel : '工作台设置'" aria-label="工作台设置"
+            :aria-description="settingsPending ? pendingSettingsLabel : undefined" @click="openSettings()">
             <NIcon :component="Settings" /><span>设置</span>
+            <span v-if="settingsPending" class="settings-pending-dot" aria-hidden="true" />
           </NButton>
         </nav>
         <NSplit class="workbench-split" :class="{ 'sidebar-overlay': overlaySidebar, 'sidebar-collapsed': !sidebarShown }"
@@ -1899,19 +1928,21 @@ onBeforeUnmount(() => {
       </main>
 
       <main v-else class="launcher welcome" @keydown="recentKey">
-        <!-- The brand artwork is decorative, with a contrast overlay for dark themes. -->
+        <!-- The background artwork is tinted separately from the welcome controls. -->
         <section class="welcome-brand" :class="{ 'welcome-brand-dark': activeTheme.dark }">
           <div class="welcome-product">
-            <img :src="productMark" width="128" height="128" alt="" />
-            <h1>BambooLeaf</h1>
-            <p>轻量级个人代码工作台</p>
+            <h1>轻量级个人代码工作台</h1>
             <span v-if="appVersion" class="welcome-version">v{{ appVersion }}</span>
           </div>
           <NButton type="primary" class="welcome-open" :loading="ws.picking" :disabled="ws.loading" @click="ws.pick()">
             <NIcon :component="FolderOpen" /><strong>打开本地项目</strong><kbd>Ctrl+O</kbd>
           </NButton>
           <div class="welcome-settings">
-            <NButton quaternary @click="openSettings('behavior')"><template #icon><NIcon :component="Settings" /></template>应用设置</NButton>
+            <NButton quaternary :title="settingsPending ? pendingSettingsLabel : undefined"
+              :aria-description="settingsPending ? pendingSettingsLabel : undefined" @click="openSettings('behavior')">
+              <template #icon><NIcon :component="Settings" /></template>应用设置
+              <span v-if="settingsPending" class="settings-pending-dot" aria-hidden="true" />
+            </NButton>
             <NButton quaternary @click="openSettings()"><template #icon><NIcon :component="Paintbrush" /></template>外观与主题</NButton>
           </div>
         </section>
@@ -1992,11 +2023,13 @@ onBeforeUnmount(() => {
       <NDropdown trigger="manual" :options="fileTabOptions" :show="!!fileTabContext" :x="fileTabContext?.x" :y="fileTabContext?.y"
         @clickoutside="fileTabContext = undefined" @select="applyFileTabAction" />
       <QuickSearch v-if="quickSearchOpen" :recent="recentFiles" :style="[styles, regions.overlay]" @close="quickSearchOpen = false" @open="openQuickResult" />
-      <!-- Only an explicit saved override makes the project the initial editing scope. -->
-      <AppearanceSettings v-if="settingsOpen" ref="settingsPanel" :initial-section="settingsSection" :view="appearanceView" :current="selectedTheme"
-        :system-dark="systemDark" :has-project="!!ws.snapshot" :initial-scope="ws.snapshot && themeId !== null ? 'project' : 'global'"
+      <!-- Keep the draft mounted while hidden. Only a saved project override sets the initial scope. -->
+      <AppearanceSettings v-if="settingsSession" v-model:visible="settingsOpen" ref="settingsPanel" :initial-section="settingsSection"
+        :view="appearanceView" :current="selectedTheme" :system-dark="systemDark" :has-project="!!ws.snapshot"
+        :initial-scope="ws.snapshot && themeId !== null ? 'project' : 'global'"
         :project-file="selectedNode?.entryKind === 'file' ? selectedPath : current?.path" :confirm="confirmAction"
-        :style="[styles, regions.overlay]" :apply="applySettings" @preview="previewTheme" @close="closeSettings" />
+        :confirm-unsaved="confirmUnsavedSettings" :style="[styles, regions.overlay]" :apply="applySettings"
+        @preview="previewTheme" @close="closeSettings" />
       <GitSync v-if="syncOperation && gitRepo !== null" :style="[styles, regions.overlay]" :mode="syncOperation"
         :git="git" :dirty="!!dirtyPaths.length" :confirm="confirmAction" @close="syncOperation = undefined"
         @settings="openRemotes"
@@ -2049,10 +2082,11 @@ onBeforeUnmount(() => {
           <NButton type="primary" @click="applyOperation">确认</NButton>
         </div>
       </NModal>
-      <NModal :show="confirmDialog" preset="dialog" title="确认操作" :content="confirmText"
-        positive-text="确认" negative-text="取消" @positive-click="resolveConfirm(true)"
-        @negative-click="resolveConfirm(false)" @close="resolveConfirm(false)"
-        @mask-click="resolveConfirm(false)" @esc="resolveConfirm(false)" />
+      <!-- Closing or escaping the confirmation cancels both the settings decision and the requested exit. -->
+      <NModal :show="confirmDialog" preset="dialog" :title="confirmKind === 'settings' ? '有未保存的设置' : '确认操作'" :content="confirmText"
+        :positive-text="confirmKind === 'settings' ? '保存' : '确认'" :negative-text="confirmKind === 'settings' ? '丢弃' : '取消'"
+        :mask-closable="confirmKind !== 'settings'" @positive-click="resolveConfirm(true)" @negative-click="resolveConfirm(false)"
+        @close="resolveConfirm(null)" @mask-click="confirmKind !== 'settings' && resolveConfirm(null)" @esc="resolveConfirm(null)" />
     </div>
   </NConfigProvider>
 </template>

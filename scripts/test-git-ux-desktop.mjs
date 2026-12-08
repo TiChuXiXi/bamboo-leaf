@@ -45,6 +45,11 @@ async function fixture() {
     : ''
   await writeFile(join(local, 'src', 'editor.txt'), 'baseline\nline two\nline three\n' + editorContext)
   await writeFile(join(local, 'notes.txt'), 'initial notes\n')
+  if (phase === 'file-status') {
+    // Give the modified SQL row the two-line layout in which low glyphs can be clipped.
+    await mkdir(join(local, 'sql', 'migrations'), { recursive: true })
+    await writeFile(join(local, 'sql', 'cert_base_init.sql'), '-- Initial schema fixture\n')
+  }
   if (phase === 'code-map') {
     // Use a real committed TypeScript file tall enough to exercise the thumbnail and viewport handle.
     const source = Array.from({ length: 92 }, (_, index) =>
@@ -1018,16 +1023,25 @@ async function verifyFileStatus(page) {
     const name = button.querySelector('.git-file-path > span')
     const label = button.getAttribute('aria-label')
     const color = getComputedStyle(name).color.match(/\\d+/g).slice(0, 3).map(Number)
+    const buttonBounds = button.getBoundingClientRect()
+    const textBounds = name.parentElement.getBoundingClientRect()
     return {
       path: button.title, status: button.dataset.status, label,
       color, hasColumn: !!button.querySelector('.git-kind'),
+      basename: name.textContent,
+      fitsVertically: textBounds.top >= buttonBounds.top && textBounds.bottom <= buttonBounds.bottom,
+      lineRatios: [...name.parentElement.children].map(line => {
+        const style = getComputedStyle(line)
+        return parseFloat(style.lineHeight) / parseFloat(style.fontSize)
+      }),
     }
   })`)
   const expected = [
     ['src/editor.txt', 'M', '修改'], ['src/new-file.txt', 'A', '新增，已暂存'],
     ['scratch.txt', 'A', '新增'], ['notes.txt', 'D', '删除，已暂存'],
   ]
-  for (const [theme, panelColor] of [['浅色', '#f5f8f7'], ['深色', '#1b2935']]) {
+  const palettes = [['暖色', '#f9f4ea', 'warm'], ['浅色', '#f5f8f7', 'light'], ['深色', '#1b2935', 'dark']]
+  for (const [theme, panelColor, palette] of palettes) {
     await select(page, 'button[aria-label="顶栏设置"]')
     await click(page, theme, '.theme-card')
     await click(page, '保存设置', '.appearance-footer button')
@@ -1044,13 +1058,21 @@ async function verifyFileStatus(page) {
           : Math.max(red, green, blue) - Math.min(red, green, blue) < 25
       assert.ok(matches, theme + ': ' + path + ' ' + row.color.join(', '))
     }
-    await capture(page, theme === '浅色' ? 'file-status-light' : 'file-status-dark')
+    await capture(page, 'file-status-' + palette)
+    // Verify the literal basename and space for descenders in both clipped text lines.
+    for (const path of ['sql/cert_base_init.sql', 'sql/migrations/20261208_menu_labels.sql']) {
+      const row = rows.find(item => item.path === path)
+      assert.equal(row?.basename, path.split('/').at(-1))
+      assert.equal(row.lineRatios.length, 2)
+      assert.ok(row.lineRatios.every(ratio => ratio >= 1.25), theme + ': ' + path + ' ' + row.lineRatios.join(', '))
+      assert.ok(row.fitsVertically, theme + ': both lines should fit in ' + path)
+    }
   }
 
   await clickMenu(page, 'button[aria-label="更多变更操作"]', '显示暂存区')
   const split = (await readRows()).filter(row => row.path === 'notes.txt')
   assert.deepEqual(split.map(row => row.status).sort(), ['D', 'M'])
-  console.log(JSON.stringify({ themes: ['light', 'dark'], paths: expected.map(([path]) => path), split: split.map(row => row.status) }))
+  console.log(JSON.stringify({ themes: palettes.map(([, , palette]) => palette), paths: expected.map(([path]) => path), split: split.map(row => row.status) }))
 }
 
 /** Adds a real five-parent merge with a preceding linear row on a nested current branch. */
@@ -1167,6 +1189,8 @@ async function main() {
     await writeFile(join(data.local, 'src', 'editor.txt'), 'modified source\n')
     await writeFile(join(data.local, 'src', 'new-file.txt'), 'new source\n')
     await git(data.local, 'add', '--', 'src/new-file.txt')
+    await writeFile(join(data.local, 'sql', 'cert_base_init.sql'), '-- Updated schema fixture\n')
+    await writeFile(join(data.local, 'sql', 'migrations', '20261208_menu_labels.sql'), '-- New migration fixture\n')
   }
   const wideHistory = phase === 'compact-history' ? await addWideHistory(data) : undefined
   const round = await launch(data.local, 'git-ux-' + phase, { profile: data.profile })
